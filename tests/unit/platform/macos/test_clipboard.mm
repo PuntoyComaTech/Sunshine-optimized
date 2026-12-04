@@ -1,0 +1,207 @@
+/**
+ * @file tests/unit/platform/macos/test_clipboard.mm
+ * @brief Unit tests for the NSPasteboard clipboard used for clipboard sharing.
+ */
+// Only compile these tests on macOS
+#ifdef __APPLE__
+  // test includes
+  #include "../../../tests_common.h"
+
+  // platform includes
+  #import <AppKit/AppKit.h>
+
+  // local includes
+  #include "src/clipboard.h"
+  #include "src/platform/common.h"
+  #include "src/platform/macos/clipboard.h"
+
+namespace {
+  using clipboard::format_e;
+  using clipboard::read_result_t;
+
+  /**
+   * @brief Encode a 2x2 image.
+   *
+   * @param type Bitmap file type.
+   * @return Encoded image.
+   */
+  NSData *tiny_image(NSBitmapImageFileType type) {
+    NSBitmapImageRep *rep = [[[NSBitmapImageRep alloc] initWithBitmapDataPlanes:nullptr pixelsWide:2 pixelsHigh:2 bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:0 bitsPerPixel:0] autorelease];
+    std::memset(rep.bitmapData, 0x7f, rep.bytesPerRow * 2);
+    return [rep representationUsingType:type properties:@ {}];
+  }
+
+  /**
+   * @brief Tests run on a private pasteboard so the user's clipboard is never touched.
+   */
+  struct MacClipboardTest: BaseTest {
+    void SetUp() override {
+      BaseTest::SetUp();
+      pasteboard = [[NSPasteboard pasteboardWithUniqueName] retain];
+      board = platf::make_clipboard_for(pasteboard);
+    }
+
+    void TearDown() override {
+      board.reset();
+      [pasteboard releaseGlobally];
+      [pasteboard release];
+      BaseTest::TearDown();
+    }
+
+    /**
+     * @brief Put one item with the given types on the pasteboard, as another app would.
+     *
+     * @param fill Adds representations to the item.
+     */
+    void put(void (^fill)(NSPasteboardItem *item)) {
+      NSPasteboardItem *item = [[[NSPasteboardItem alloc] init] autorelease];
+      fill(item);
+      [pasteboard clearContents];
+      ASSERT_TRUE([pasteboard writeObjects:@[item]]);
+    }
+
+    NSPasteboard *pasteboard = nil;  ///< Private pasteboard.
+    std::unique_ptr<clipboard::board_t> board;  ///< Implementation under test.
+  };
+
+  TEST_F(MacClipboardTest, ReadsTextHtmlAndRtfAndNormalizesLineEnds) {
+    auto before = board->change_count();
+    put(^(NSPasteboardItem *item) {
+      [item setString:@"line one\r\nline two" forType:NSPasteboardTypeString];
+      [item setData:[@"<p>html</p>" dataUsingEncoding:NSUTF8StringEncoding] forType:NSPasteboardTypeHTML];
+      [item setData:[@"{\\rtf1 x}" dataUsingEncoding:NSUTF8StringEncoding] forType:NSPasteboardTypeRTF];
+    });
+    EXPECT_NE(board->change_count(), before);
+    auto result = board->read();
+    ASSERT_EQ(result.status, read_result_t::status_e::ok);
+    EXPECT_FALSE(result.clip.concealed);
+    EXPECT_EQ(*result.clip.get(format_e::text), "line one\nline two");
+    EXPECT_EQ(*result.clip.get(format_e::html), "<p>html</p>");
+    EXPECT_EQ(*result.clip.get(format_e::rtf), "{\\rtf1 x}");
+    EXPECT_EQ(result.clip.get(format_e::png), nullptr);
+  }
+
+  TEST_F(MacClipboardTest, ReadsImagesOnlyWhenTheyAreThePrimaryContent) {
+    NSData *png = tiny_image(NSBitmapImageFileTypePNG);
+    put(^(NSPasteboardItem *item) {
+      [item setData:png forType:NSPasteboardTypePNG];
+    });
+    auto result = board->read();
+    ASSERT_EQ(result.status, read_result_t::status_e::ok);
+    ASSERT_NE(result.clip.get(format_e::png), nullptr);
+    EXPECT_EQ(result.clip.get(format_e::png)->size(), png.length);
+
+    // TIFF-only images are converted to PNG.
+    NSData *tiff = tiny_image(NSBitmapImageFileTypeTIFF);
+    put(^(NSPasteboardItem *item) {
+      [item setData:tiff forType:NSPasteboardTypeTIFF];
+    });
+    result = board->read();
+    ASSERT_NE(result.clip.get(format_e::png), nullptr);
+    EXPECT_EQ(result.clip.get(format_e::png)->substr(1, 3), "PNG");
+
+    // A picture added after the text (Office does this for selections) is not sent.
+    put(^(NSPasteboardItem *item) {
+      [item setString:@"cell" forType:NSPasteboardTypeString];
+      [item setData:png forType:NSPasteboardTypePNG];
+    });
+    result = board->read();
+    EXPECT_EQ(*result.clip.get(format_e::text), "cell");
+    EXPECT_EQ(result.clip.get(format_e::png), nullptr);
+
+    // File copies carry icons; they are not sent either.
+    put(^(NSPasteboardItem *item) {
+      [item setData:png forType:NSPasteboardTypePNG];
+      [item setString:@"file:///tmp/x" forType:NSPasteboardTypeFileURL];
+    });
+    result = board->read();
+    EXPECT_EQ(result.clip.get(format_e::png), nullptr);
+  }
+
+  TEST_F(MacClipboardTest, HonorsTransientAndConcealedMarkers) {
+    put(^(NSPasteboardItem *item) {
+      [item setString:@"temp" forType:NSPasteboardTypeString];
+      [item setData:[NSData data] forType:@"org.nspasteboard.TransientType"];
+    });
+    EXPECT_EQ(board->read().status, read_result_t::status_e::ignored);
+
+    put(^(NSPasteboardItem *item) {
+      [item setString:@"auto" forType:NSPasteboardTypeString];
+      [item setData:[NSData data] forType:@"org.nspasteboard.AutoGeneratedType"];
+    });
+    EXPECT_EQ(board->read().status, read_result_t::status_e::ignored);
+
+    put(^(NSPasteboardItem *item) {
+      [item setString:@"hunter2" forType:NSPasteboardTypeString];
+      [item setData:[NSData data] forType:@"org.nspasteboard.ConcealedType"];
+    });
+    auto result = board->read();
+    ASSERT_EQ(result.status, read_result_t::status_e::ok);
+    EXPECT_TRUE(result.clip.concealed);
+  }
+
+  TEST_F(MacClipboardTest, ReportsAnEmptyPasteboard) {
+    [pasteboard clearContents];
+    EXPECT_EQ(board->read().status, read_result_t::status_e::empty);
+  }
+
+  TEST_F(MacClipboardTest, WritesEveryRepresentationAndMarksTheSource) {
+    clipboard::clip_t clip;
+    clip.set(format_e::text, "written");
+    clip.set(format_e::html, "<b>written</b>");
+    clip.set(format_e::rtf, "{\\rtf1 w}");
+    clip.concealed = true;
+    auto before = board->change_count();
+    ASSERT_TRUE(board->write(clip));
+    EXPECT_NE(board->change_count(), before);
+
+    NSPasteboardItem *item = pasteboard.pasteboardItems.firstObject;
+    EXPECT_TRUE([[item stringForType:NSPasteboardTypeString] isEqualToString:@"written"]);
+    EXPECT_NE([item dataForType:NSPasteboardTypeHTML], nil);
+    EXPECT_NE([item dataForType:NSPasteboardTypeRTF], nil);
+    EXPECT_TRUE([item.types containsObject:@"org.nspasteboard.ConcealedType"]);
+    EXPECT_NE([item stringForType:@"org.nspasteboard.source"], nil);
+
+    auto result = board->read();
+    ASSERT_EQ(result.status, read_result_t::status_e::ok);
+    EXPECT_EQ(result.clip.hash(), clip.hash());
+    EXPECT_TRUE(result.clip.concealed);
+  }
+
+  TEST_F(MacClipboardTest, WritesImagesAndRejectsEmptyClips) {
+    NSData *png = tiny_image(NSBitmapImageFileTypePNG);
+    clipboard::clip_t clip;
+    clip.set(format_e::png, std::string {static_cast<const char *>(png.bytes), png.length});
+    ASSERT_TRUE(board->write(clip));
+    auto result = board->read();
+    ASSERT_NE(result.clip.get(format_e::png), nullptr);
+    EXPECT_EQ(result.clip.get(format_e::png)->size(), png.length);
+
+    // Text with an image: the text is primary.
+    clip.set(format_e::text, "caption");
+    ASSERT_TRUE(board->write(clip));
+    NSPasteboardItem *item = pasteboard.pasteboardItems.firstObject;
+    EXPECT_TRUE([item.types.firstObject isEqualToString:NSPasteboardTypeString]);
+    EXPECT_NE([item dataForType:NSPasteboardTypePNG], nil);
+
+    EXPECT_FALSE(board->write(clipboard::clip_t {}));
+  }
+
+  TEST_F(MacClipboardTest, DescribesPasteboardAccess) {
+    auto description = board->describe_access();
+    if (@available(macOS 15.4, *)) {
+      EXPECT_TRUE(description.starts_with("pasteboard access: ")) << description;
+    } else {
+      EXPECT_TRUE(description.empty());
+    }
+  }
+
+  TEST(MacClipboardFactoryTest, UsesTheGeneralPasteboard) {
+    auto board = platf::make_clipboard();
+    ASSERT_NE(board, nullptr);
+    @autoreleasepool {
+      EXPECT_EQ(board->change_count(), NSPasteboard.generalPasteboard.changeCount);
+    }
+  }
+}  // namespace
+#endif

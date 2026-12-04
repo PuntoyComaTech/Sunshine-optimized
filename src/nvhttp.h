@@ -25,6 +25,10 @@
 // local includes
 #include "crypto.h"
 
+namespace clipboard {
+  class service_t;
+}  // namespace clipboard
+
 /**
  * @brief Contains all the functions and variables related to the nvhttp (GameStream) server.
  */
@@ -79,6 +83,14 @@ namespace nvhttp {
    * @examples_end
    */
   void start();
+
+  /**
+   * @brief Look up a paired client by certificate.
+   *
+   * @param cert_pem PEM certificate presented by a client.
+   * @return The client's name when the certificate belongs to exactly one paired, enabled client.
+   */
+  std::optional<std::string> authorized_client_name(const std::string &cert_pem);
 
   /**
    * @brief Setup the nvhttp server.
@@ -447,6 +459,27 @@ namespace nvhttp {
      * @return `true` when the exact certificate belongs to one enabled paired client.
      */
     bool authorize_client_certificate(std::string_view cert);
+
+    /**
+     * @brief Create an HTTPS server with production client verification and the clipboard endpoints.
+     *
+     * @param certificate_file Path to the server certificate PEM file.
+     * @param private_key_file Path to the matching private key PEM file.
+     * @param handler_scope Receives the scope runner that prevents destruction during callbacks.
+     * @param service Clipboard service used by the endpoints.
+     * @return HTTPS server ready for test endpoint configuration.
+     */
+    std::unique_ptr<SimpleWeb::ServerBase<SunshineHTTPS>> make_clipboard_https_server(
+      const std::string &certificate_file,
+      const std::string &private_key_file,
+      std::shared_ptr<SimpleWeb::ScopeRunner> &handler_scope,
+      const std::shared_ptr<clipboard::service_t> &service
+    );
+
+    /**
+     * @brief Drop the clipboard service installed by make_clipboard_https_server().
+     */
+    void reset_clipboard_service();
 
     /**
      * @brief Complete and remove a pairing session without running the protocol phases.

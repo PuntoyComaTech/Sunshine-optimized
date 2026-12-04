@@ -59,6 +59,7 @@
 // local includes
 #include "graphics.h"
 #include "misc.h"
+#include "src/clipboard.h"
 #include "src/compat/boost_process.h"
 #include "src/config.h"
 #include "src/entry_handler.h"
@@ -610,6 +611,15 @@ namespace platf {
    */
   void enable_mouse_keys() {
     // Unimplemented
+  }
+
+  /**
+   * @brief Clipboard sharing is not implemented on Linux yet.
+   *
+   * @return nullptr.
+   */
+  std::unique_ptr<clipboard::board_t> make_clipboard() {
+    return nullptr;
   }
 
   /**

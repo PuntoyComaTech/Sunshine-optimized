@@ -188,6 +188,8 @@
     "channels": "Maximum Connected Clients",
     "channels_desc_1": "Sunshine can allow a single streaming session to be shared with multiple clients simultaneously.",
     "channels_desc_2": "Some hardware encoders may have limitations that reduce performance with multiple streams.",
+    "clipboard_sync": "Clipboard Sharing",
+    "clipboard_sync_desc": "Share the clipboard with paired clients while they stream: text, images, HTML and RTF in both directions. Clients need clipboard support, such as the Sunshine clipboard companion for Moonlight on Windows. Only paired clients can use it, and only during their own stream.",
     "coder_cabac": "cabac -- context adaptive binary arithmetic coding - higher quality",
     "coder_cavlc": "cavlc -- context adaptive variable-length coding - faster decode",
     "configuration": "Configuration",

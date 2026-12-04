@@ -753,6 +753,40 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
     </tr>
 </table>
 
+### clipboard_sync
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Share the clipboard with paired clients while they stream: plain text, images (PNG), HTML and RTF,
+            in both directions, up to 32 MB per copy.
+            <br>
+            Only a client whose certificate Sunshine trusts from pairing can use it, and only while that client has
+            an active stream. Clients connect on the GameStream HTTPS port (47984 by default), so no extra port is
+            opened. The host clipboard is watched only while a client is connected.
+            <br>
+            Moonlight has no clipboard support of its own. On Windows, the clipboard companion in
+            `tools/clipboard-companion` adds it using Moonlight's existing pairing.
+            Clients that speak Apollo's `/actions/clipboard` text API (such as Artemis) work too.
+            See [Clipboard sharing](clipboard.md) for details.
+            @note{This option only applies when using macOS.}
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            enabled
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            clipboard_sync = disabled
+            @endcode</td>
+    </tr>
+</table>
+
 ### keybindings
 
 <table>
