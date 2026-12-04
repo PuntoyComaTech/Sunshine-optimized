@@ -112,6 +112,10 @@ namespace {
       }
       set_int_property(kVTCompressionPropertyKey_ExpectedFrameRate, expected_rate, "ExpectedFrameRate"sv);
       set_int_property(kVTCompressionPropertyKey_MaxKeyFrameInterval, std::numeric_limits<int>::max(), "MaxKeyFrameInterval"sv);
+      // Each frame must come back before the next one is submitted, so ask the encoder not to
+      // hold any. Encoders without the property (Apple silicon HEVC among them) already emit
+      // every frame on its own in realtime mode without reordering.
+      set_int_property(kVTCompressionPropertyKey_MaxFrameDelayCount, 0, "MaxFrameDelayCount"sv, true);
       apply_colorspace(colorspace);
 
       const auto prepare_status = VTCompressionSessionPrepareToEncodeFrames(session);
@@ -280,18 +284,32 @@ namespace {
       CFRelease(bytes);
     }
 
-    bool set_property(CFStringRef key, CFTypeRef value, std::string_view name) {
+    /**
+     * @brief Set a session property and log the encoder's answer.
+     *
+     * @param key Property key.
+     * @param value Property value.
+     * @param name Property name for the log.
+     * @param optional Whether the encoder may lack the property; a missing one is logged at info level.
+     * @return True when the encoder accepted the value.
+     */
+    bool set_property(CFStringRef key, CFTypeRef value, std::string_view name, bool optional = false) {
       const auto status = VTSessionSetProperty(session, key, value);
+      if (status == kVTPropertyNotSupportedErr && optional) {
+        BOOST_LOG(info) << "VideoToolbox encoder does not support "sv << name;
+        return false;
+      }
       if (status != noErr) {
         BOOST_LOG(warning) << "VideoToolbox rejected "sv << name << ": "sv << status;
         return false;
       }
+      BOOST_LOG(debug) << "VideoToolbox accepted "sv << name;
       return true;
     }
 
-    bool set_int_property(CFStringRef key, int value, std::string_view name) {
+    bool set_int_property(CFStringRef key, int value, std::string_view name, bool optional = false) {
       CFNumberRef number = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &value);
-      const auto ok = set_property(key, number, name);
+      const auto ok = set_property(key, number, name, optional);
       CFRelease(number);
       return ok;
     }
