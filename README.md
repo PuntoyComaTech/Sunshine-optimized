@@ -53,8 +53,8 @@ This fork adds macOS host improvements on top of upstream Sunshine:
 * **2560x1440 at 120 fps on Apple silicon.** VideoToolbox can now work on two frames at once
   (`vt_frames_in_flight = 2`) and uses standard rate control by default. Measured on an M2 Pro:
   120.1 fps with 11.8 ms average host processing latency, against 79.7 fps and 16.8 ms before.
-* **Correct colors.** Capture uses the color range and matrix the client asked for (full-range Rec. 709 for
-  Moonlight 6.2).
+* **Correct colors.** Capture uses the color range and matrix the client asked for (Moonlight 6.2 asks for full
+  range; before, it got limited range and washed-out blacks).
 * **Steady latency on headless hosts.** A latency-critical activity keeps App Nap and timer coalescing away while
   streaming.
 * **Shared clipboard.** Copy and paste text, images, HTML and RTF between the Mac and Moonlight on Windows. It uses
