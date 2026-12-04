@@ -22,6 +22,8 @@ in sync. When the stream window closes, it disconnects and goes idle.
 To remove the companion, run `SunshineClipboard.exe --uninstall`. To install or remove it from a script or over SSH,
 add `--quiet` (no message box). Its log is `%LOCALAPPDATA%\SunshineClipboard\clipboard.log`; it records sizes and
 timings, never clipboard contents. The host logs the same way, with lines that start with `clipboard:`.
+`SunshineClipboard.exe --probe result.json` checks whether each paired host accepts the PC, without touching the
+clipboard.
 
 ## How it works
 

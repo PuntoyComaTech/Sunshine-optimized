@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
 using static SunshineClipboard.Native;
@@ -17,6 +18,7 @@ static class Program
     //   SunshineClipboard.exe --uninstall [--quiet]
     //   SunshineClipboard.exe --run               the background sync (started by the logon task)
     //   SunshineClipboard.exe --hosts <out.json>  write what was found in Moonlight's settings (no secrets)
+    //   SunshineClipboard.exe --probe <out.json> [host:port]   open the channel to each paired host and ping it
     //   SunshineClipboard.exe --dump <out.json> | --set-text <file> | --set-image <png>   clipboard diagnostics
     // Clipboard diagnostics must run in the user's desktop session (e.g. a one-shot scheduled task), not over SSH.
     [STAThread]
@@ -45,6 +47,7 @@ static class Program
                         return 0;
                     }
                 case "--hosts" when args.Length >= 2: return Hosts(args[1]);
+                case "--probe" when args.Length >= 2: return Probe(args[1], args.Length >= 3 && args[2] != "--quiet" ? args[2] : null);
                 case "--dump" when args.Length >= 2: return Dump(args[1]);
                 case "--set-text" when args.Length >= 2: return SetText(args[1]);
                 case "--set-image" when args.Length >= 2: return SetImage(args[1]);
@@ -56,7 +59,7 @@ static class Program
         {
             if (mode is "--install" or "--install-interactive" or "--uninstall" && !quiet)
                 MessageBoxW(IntPtr.Zero, e.Message, "Sunshine clipboard companion", 0x10 /* MB_ICONERROR */);
-            if (args.Length >= 2 && mode is "--hosts" or "--dump" or "--set-text" or "--set-image")
+            if (args.Length >= 2 && mode is "--hosts" or "--probe" or "--dump" or "--set-text" or "--set-image")
                 File.WriteAllText(args[1] + ".err", e.ToString());
             Console.Error.WriteLine(e.Message);
             return 1;
@@ -102,6 +105,32 @@ static class Program
 
         // A portable Moonlight keeps its settings next to Moonlight.exe; its folder can be given in MOONLIGHT_DIR.
         static string PortableDir() => Environment.GetEnvironmentVariable("MOONLIGHT_DIR") ?? "";
+    }
+
+    /// <summary>
+    /// Opens the clipboard channel to every paired host (or to one address given as host:port, checked against each
+    /// paired host's pinned certificate), exchanges a PING and closes. Shows whether the host accepts this PC.
+    /// </summary>
+    static int Probe(string outPath, string address)
+    {
+        var id = MoonlightIdentity.Load(Environment.GetEnvironmentVariable("MOONLIGHT_DIR") ?? "");
+        using var pem = X509Certificate2.CreateFromPem(id.CertPem, id.KeyPem);
+        using var cert = new X509Certificate2(pem.Export(X509ContentType.Pkcs12));
+        var results = new List<Dictionary<string, object>>();
+        foreach (var h in id.Hosts)
+        {
+            if (address != null)
+            {
+                int colon = address.LastIndexOf(':');
+                results.Add(Client.Probe(h, address[..colon].Trim('[', ']'), int.Parse(address[(colon + 1)..]), cert).GetAwaiter().GetResult());
+            }
+            else
+            {
+                foreach (var (host, port) in h.Addresses) results.Add(Client.Probe(h, host, port, cert).GetAwaiter().GetResult());
+            }
+        }
+        File.WriteAllText(outPath, JsonSerializer.Serialize(results, new JsonSerializerOptions { WriteIndented = true }), new UTF8Encoding(false));
+        return 0;
     }
 
     static int Dump(string outPath)
