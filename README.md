@@ -46,6 +46,23 @@
   <a href="https://sonarcloud.io/project/overview?id=SunshineStream_Sunshine"><img src="https://img.shields.io/sonar/quality_gate/SunshineStream_Sunshine.svg?server=https%3A%2F%2Fsonarcloud.io&style=for-the-badge&logo=sonarqubecloud&label=sonarcloud" alt="SonarCloud"></a>
 </div>
 
+## macOS upgrade (this fork)
+
+This fork adds macOS host improvements on top of upstream Sunshine:
+
+* **2560x1440 at 120 fps on Apple silicon.** VideoToolbox can now work on two frames at once
+  (`vt_frames_in_flight = 2`) and uses standard rate control by default. Measured on an M2 Pro:
+  120.1 fps with 11.8 ms average host processing latency, against 79.7 fps and 16.8 ms before.
+* **Correct colors.** Capture uses the color range and matrix the client asked for (full-range Rec. 709 for
+  Moonlight 6.2).
+* **Steady latency on headless hosts.** A latency-critical activity keeps App Nap and timer coalescing away while
+  streaming.
+* **Shared clipboard.** Copy and paste text, images, HTML and RTF between the Mac and Moonlight on Windows. It uses
+  the existing Moonlight pairing: install the small companion on the PC, and there is nothing to configure.
+
+See [macOS upgrade](docs/macos_upgrade.md) for the details, measurements and a step-by-step install, and
+[Clipboard sharing](docs/clipboard.md) for the clipboard companion and its protocol.
+
 ## ℹ️ About
 
 Sunshine is a self-hosted game stream host for Moonlight.
