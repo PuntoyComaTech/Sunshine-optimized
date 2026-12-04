@@ -491,6 +491,8 @@
     "vt_coder": "VideoToolbox Coder",
     "vt_low_latency_rc": "VideoToolbox Low-Latency Rate Control",
     "vt_low_latency_rc_desc": "Request VideoToolbox's low-latency rate control. On Apple silicon it can roughly halve the encoder's throughput at high resolutions, capping the frame rate. When disabled, standard rate control is used, still in realtime mode with one frame in and one frame out.",
+    "vt_frames_in_flight": "VideoToolbox Frames in Flight",
+    "vt_frames_in_flight_desc": "How many frames the VideoToolbox encoder may work on at once during a stream. With 1, each frame is encoded before the next is submitted. With 2 or 3, the next frame is submitted while the previous one is still encoding, which can raise the frame rate the hardware encoder sustains at high resolutions and refresh rates (for example 2560x1440 at 120 fps) at the cost of a few milliseconds of latency on some frames.",
     "vt_realtime": "VideoToolbox Realtime Encoding",
     "wan_encryption_mode": "WAN Encryption Mode",
     "wan_encryption_mode_1": "Enabled for supported clients (default)",

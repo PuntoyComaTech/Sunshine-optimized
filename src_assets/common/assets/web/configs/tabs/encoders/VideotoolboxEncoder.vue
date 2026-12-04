@@ -34,5 +34,10 @@ const config = ref(props.config)
               v-model="config.vt_low_latency_rc"
               default="false"
     ></Checkbox>
+    <div class="mb-3">
+      <label for="vt_frames_in_flight" class="form-label">{{ $t('config.vt_frames_in_flight') }}</label>
+      <input type="number" class="form-control" id="vt_frames_in_flight" placeholder="1" min="1" max="3" v-model="config.vt_frames_in_flight" />
+      <div class="form-text">{{ $t('config.vt_frames_in_flight_desc') }}</div>
+    </div>
   </div>
 </template>

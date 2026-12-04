@@ -154,7 +154,8 @@
     "options": {
       "vt_coder": "auto",
       "vt_realtime": "enabled",
-      "vt_low_latency_rc": "disabled"
+      "vt_low_latency_rc": "disabled",
+      "vt_frames_in_flight": 1
     }
   },
   {

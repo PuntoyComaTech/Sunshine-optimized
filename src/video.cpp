@@ -9,6 +9,7 @@
 #include <bitset>
 #include <deque>
 #include <list>
+#include <mutex>
 #include <thread>
 #include <utility>
 
@@ -640,6 +641,11 @@ namespace video {
         device(std::move(encode_device)) {
     }
 
+    ~vt_encode_session_t() override {
+      // Frames still in flight are delivered through this session while the device goes away
+      device.reset();
+    }
+
     /**
      * @brief Supply the next captured image to the encode device.
      *
@@ -694,9 +700,75 @@ namespace video {
       return result;
     }
 
+    /**
+     * @brief Let up to @p frames frames encode at once; packets are then queued as they finish.
+     *
+     * @param frames Number of frames that may be encoding at once; 1 keeps encode_frame() blocking.
+     */
+    void set_frames_in_flight(int frames) {
+      frames_in_flight = std::max(frames, 1);
+    }
+
+    /**
+     * @brief Whether frames are submitted without waiting for their output.
+     *
+     * @return True when more than one frame may be encoding at once.
+     */
+    bool pipelined() const {
+      return frames_in_flight > 1;
+    }
+
+    /**
+     * @brief Submit the next frame and return once the encoder has room for another.
+     *
+     * The packet is queued from the encoder's callback thread as soon as the frame is encoded.
+     *
+     * @param frame_index Monotonic frame index assigned by the video pipeline.
+     * @param packets Queue receiving the encoded packets.
+     * @param channel_data Channel data attached to each packet.
+     * @param frame_timestamp Capture timestamp of this frame.
+     * @return False on encoder failure.
+     */
+    bool submit_frame(uint64_t frame_index, const safe::mail_raw_t::queue_t<packet_t> &packets, stream::session_t *channel_data, std::optional<std::chrono::steady_clock::time_point> frame_timestamp) {
+      if (!device) {
+        return false;
+      }
+
+      if (!sink) {
+        sink = [this, packets, channel_data](platf::vt_encoded_frame &&frame) {
+          std::optional<std::chrono::steady_clock::time_point> timestamp;
+          {
+            std::lock_guard lg {timestamps_mutex};
+            while (!timestamps.empty() && timestamps.front().first <= frame.frame_index) {
+              if (timestamps.front().first == frame.frame_index) {
+                timestamp = timestamps.front().second;
+              }
+              timestamps.pop_front();
+            }
+          }
+          auto packet = std::make_unique<packet_raw_generic>(std::move(frame.data), frame.frame_index, frame.idr);
+          packet->channel_data = channel_data;
+          packet->frame_timestamp = timestamp;
+          packets->raise(std::move(packet));
+        };
+      }
+
+      {
+        std::lock_guard lg {timestamps_mutex};
+        timestamps.emplace_back(frame_index, frame_timestamp);
+      }
+      const auto ok = device->submit_frame(frame_index, force_idr, frames_in_flight, sink);
+      force_idr = false;
+      return ok;
+    }
+
   private:
     std::unique_ptr<platf::vt_encode_device_t> device;
     bool force_idr = false;
+    int frames_in_flight = 1;
+    platf::vt_frame_sink_t sink;
+    std::mutex timestamps_mutex;
+    std::deque<std::pair<uint64_t, std::optional<std::chrono::steady_clock::time_point>>> timestamps;  ///< Capture times of frames still encoding.
   };
 
   /**
@@ -2181,6 +2253,14 @@ namespace video {
    * @return 0 when packets are queued; nonzero when VideoToolbox encoding fails.
    */
   int encode_vt(int64_t frame_nr, vt_encode_session_t &session, safe::mail_raw_t::queue_t<packet_t> &packets, stream::session_t *channel_data, std::optional<std::chrono::steady_clock::time_point> frame_timestamp) {
+    if (session.pipelined()) {
+      if (!session.submit_frame(frame_nr, packets, channel_data, frame_timestamp)) {
+        BOOST_LOG(error) << "VideoToolbox could not encode frame "sv << frame_nr;
+        return -1;
+      }
+      return 0;
+    }
+
     auto encoded_frame = session.encode_frame(frame_nr);
     if (encoded_frame.data.empty()) {
       BOOST_LOG(error) << "VideoToolbox returned empty packet";
@@ -2718,6 +2798,15 @@ namespace video {
     auto session = make_encode_session(disp.get(), encoder, config, disp->width, disp->height, std::move(encode_device));
     if (!session) {
       return;
+    }
+
+    // Only a live stream pipelines VideoToolbox frames: encoder probing expects each packet
+    // to be queued by the time encode() returns.
+    if (auto vt_session = dynamic_cast<vt_encode_session_t *>(session.get())) {
+      vt_session->set_frames_in_flight(config::video.vt.vt_frames_in_flight);
+      if (vt_session->pipelined()) {
+        BOOST_LOG(info) << "VideoToolbox encodes up to "sv << config::video.vt.vt_frames_in_flight << " frames at once"sv;
+      }
     }
 
     // As a workaround for NVENC hangs and to generally speed up encoder reinit,

@@ -8,17 +8,25 @@
   #include "../../../tests_common.h"
 
   // standard includes
+  #include <atomic>
   #include <cstdint>
   #include <memory>
+  #include <mutex>
   #include <type_traits>
+  #include <utility>
   #include <vector>
 
   // lib includes
   #import <CoreMedia/CoreMedia.h>
+  #import <CoreVideo/CoreVideo.h>
+  #import <Foundation/Foundation.h>
   #import <VideoToolbox/VideoToolbox.h>
 
   // local includes
+  #include <src/platform/macos/av_img_t.h>
   #include <src/platform/macos/vt_encoder.h>
+  #include <src/video.h>
+  #include <src/video_colorspace.h>
 
 namespace {
   /**
@@ -322,5 +330,165 @@ TEST(VTEncoder, H264ExpectedFrameRateWithinLevel52IsUnchanged) {
 TEST(VTEncoder, OtherCodecsAndInvalidSizesAreNotCapped) {
   EXPECT_EQ(platf::vt::expected_frame_rate(kCMVideoCodecType_HEVC, 3840, 2160, 120), 120);
   EXPECT_EQ(platf::vt::expected_frame_rate(kCMVideoCodecType_H264, 0, 2160, 120), 120);
+}
+
+namespace {
+  constexpr int test_width = 640;
+  constexpr int test_height = 360;
+
+  /**
+   * @brief Build an IOSurface-backed NV12 frame like the ones ScreenCaptureKit delivers.
+   *
+   * @param seed Shifts the luma gradient so consecutive frames differ.
+   * @return Captured image, or null when CoreVideo could not allocate it.
+   */
+  std::shared_ptr<platf::av_img_t> make_frame(int seed) {
+    NSDictionary *attributes = @{(id) kCVPixelBufferIOSurfacePropertiesKey: @ {}};
+    CVPixelBufferRef pixel_buffer = nullptr;
+    if (CVPixelBufferCreate(kCFAllocatorDefault, test_width, test_height, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, (__bridge CFDictionaryRef) attributes, &pixel_buffer) != kCVReturnSuccess) {
+      return nullptr;
+    }
+    CVPixelBufferLockBaseAddress(pixel_buffer, 0);
+    auto luma = static_cast<uint8_t *>(CVPixelBufferGetBaseAddressOfPlane(pixel_buffer, 0));
+    const auto luma_stride = CVPixelBufferGetBytesPerRowOfPlane(pixel_buffer, 0);
+    for (int y = 0; y < test_height; ++y) {
+      for (int x = 0; x < test_width; ++x) {
+        luma[y * luma_stride + x] = static_cast<uint8_t>(16 + (x + y + seed * 8) % 220);
+      }
+    }
+    auto chroma = static_cast<uint8_t *>(CVPixelBufferGetBaseAddressOfPlane(pixel_buffer, 1));
+    const auto chroma_stride = CVPixelBufferGetBytesPerRowOfPlane(pixel_buffer, 1);
+    for (int y = 0; y < test_height / 2; ++y) {
+      std::fill_n(chroma + y * chroma_stride, test_width, static_cast<uint8_t>(128));
+    }
+    CVPixelBufferUnlockBaseAddress(pixel_buffer, 0);
+
+    CMVideoFormatDescriptionRef format = nullptr;
+    CMSampleBufferRef sample_buffer = nullptr;
+    const CMSampleTimingInfo timing {CMTimeMake(1, 60), CMTimeMake(seed, 60), kCMTimeInvalid};
+    if (CMVideoFormatDescriptionCreateForImageBuffer(kCFAllocatorDefault, pixel_buffer, &format) == noErr) {
+      CMSampleBufferCreateReadyWithImageBuffer(kCFAllocatorDefault, pixel_buffer, format, &timing, &sample_buffer);
+      CFRelease(format);
+    }
+    CFRelease(pixel_buffer);
+    if (!sample_buffer) {
+      return nullptr;
+    }
+
+    auto img = std::make_shared<platf::av_img_t>();
+    img->sample_buffer = std::make_shared<platf::av_sample_buf_t>(sample_buffer);
+    img->pixel_buffer = std::make_shared<platf::av_pixel_buf_t>(sample_buffer);
+    img->width = test_width;
+    img->height = test_height;
+    CFRelease(sample_buffer);
+    return img;
+  }
+
+  /**
+   * @brief Create a hardware HEVC encode device for the test frames.
+   *
+   * @return Encode device, or null when this machine has no hardware HEVC encoder.
+   */
+  std::unique_ptr<platf::vt_encode_device_t> make_hevc_device() {
+    auto device = platf::vt::make_encode_device(platf::pix_fmt_e::nv12, [](int, int) {
+    },
+                                                [](int) {
+                                                });
+    if (!device) {
+      return nullptr;
+    }
+    video::config_t config {};
+    config.width = test_width;
+    config.height = test_height;
+    config.framerate = 60;
+    config.bitrate = 5000;
+    config.videoFormat = 1;
+    device->colorspace = video::colorspace_from_client_config(config, false);
+    if (!device->init_encoder(config, device->colorspace)) {
+      return nullptr;
+    }
+    return device;
+  }
+}  // namespace
+
+TEST(VTEncoder, BlockingEncodeReturnsEachFrame) {
+  auto device = make_hevc_device();
+  if (!device) {
+    GTEST_SKIP() << "No hardware HEVC encoder";
+  }
+  for (int i = 1; i <= 5; ++i) {
+    auto img = make_frame(i);
+    ASSERT_TRUE(img);
+    ASSERT_EQ(device->convert(*img), 0);
+    const auto frame = device->encode_frame(i, i == 1);
+    ASSERT_FALSE(frame.data.empty()) << "frame " << i;
+    EXPECT_EQ(frame.frame_index, static_cast<uint64_t>(i));
+    EXPECT_EQ(frame.idr, i == 1);
+  }
+}
+
+TEST(VTEncoder, PipelinedSubmitDeliversEveryFrameInOrder) {
+  auto device = make_hevc_device();
+  if (!device) {
+    GTEST_SKIP() << "No hardware HEVC encoder";
+  }
+  std::vector<std::shared_ptr<platf::av_img_t>> imgs;
+  for (int seed = 0; seed < 4; ++seed) {
+    imgs.push_back(make_frame(seed));
+    ASSERT_TRUE(imgs.back());
+  }
+
+  std::mutex mutex;
+  std::vector<std::pair<uint64_t, bool>> delivered;
+  int empty = 0;
+  const platf::vt_frame_sink_t sink = [&](platf::vt_encoded_frame &&frame) {
+    std::lock_guard lg {mutex};
+    empty += frame.data.empty();
+    delivered.emplace_back(frame.frame_index, frame.idr);
+  };
+
+  constexpr int frames = 30;
+  constexpr int forced_idr = 20;
+  for (int i = 1; i <= frames; ++i) {
+    ASSERT_EQ(device->convert(*imgs[i % imgs.size()]), 0);
+    ASSERT_TRUE(device->submit_frame(i, i == forced_idr, 2, sink)) << "frame " << i;
+  }
+  // A blocking encode is only submitted once every earlier frame has come back
+  ASSERT_EQ(device->convert(*imgs[0]), 0);
+  ASSERT_FALSE(device->encode_frame(frames + 1, false).data.empty());
+
+  std::lock_guard lg {mutex};
+  ASSERT_EQ(delivered.size(), static_cast<size_t>(frames));
+  EXPECT_EQ(empty, 0);
+  for (int i = 1; i <= frames; ++i) {
+    EXPECT_EQ(delivered[i - 1].first, static_cast<uint64_t>(i));
+    EXPECT_EQ(delivered[i - 1].second, i == 1 || i == forced_idr) << "frame " << i;
+  }
+}
+
+TEST(VTEncoder, FramesInFlightAreDeliveredBeforeTheDeviceGoesAway) {
+  auto device = make_hevc_device();
+  if (!device) {
+    GTEST_SKIP() << "No hardware HEVC encoder";
+  }
+  auto img = make_frame(1);
+  ASSERT_TRUE(img);
+
+  std::atomic<bool> destroyed = false;
+  std::atomic<int> delivered = 0;
+  std::atomic<int> late = 0;
+  const platf::vt_frame_sink_t sink = [&](platf::vt_encoded_frame &&frame) {
+    delivered += frame.data.empty() ? 0 : 1;
+    late += destroyed ? 1 : 0;
+  };
+  for (int i = 1; i <= 3; ++i) {
+    ASSERT_EQ(device->convert(*img), 0);
+    ASSERT_TRUE(device->submit_frame(i, false, 3, sink));
+  }
+  // The frame index continues in the next session, so none of these may go missing
+  device.reset();
+  destroyed = true;
+  EXPECT_EQ(delivered, 3);
+  EXPECT_EQ(late, 0);
 }
 #endif

@@ -696,6 +696,11 @@ namespace platf {
   };
 
   /**
+   * @brief Receives frames from a native VideoToolbox encoder, in submission order.
+   */
+  using vt_frame_sink_t = std::function<void(vt_encoded_frame &&frame)>;
+
+  /**
    * @brief Native VideoToolbox-backed encode device state.
    */
   struct vt_encode_device_t: encode_device_t {
@@ -716,6 +721,21 @@ namespace platf {
      * @return Encoded frame, or one with empty data on failure.
      */
     virtual vt_encoded_frame encode_frame(uint64_t frame_index, bool force_idr) = 0;
+
+    /**
+     * @brief Submit the frame most recently supplied via convert() without waiting for its output.
+     *
+     * Blocks only while @p max_in_flight frames are still being encoded. Encoded frames reach
+     * @p sink in submission order on the encoder's callback thread; after a failure no further
+     * frames are delivered.
+     *
+     * @param frame_index Frame index to associate with the encoded output.
+     * @param force_idr Whether the frame must be encoded as an IDR frame.
+     * @param max_in_flight Number of frames that may be encoding at once, including this one.
+     * @param sink Receives the encoded frame.
+     * @return False when the encoder failed, for this frame or an earlier one.
+     */
+    virtual bool submit_frame(uint64_t frame_index, bool force_idr, int max_in_flight, const vt_frame_sink_t &sink) = 0;
   };
 
   /**

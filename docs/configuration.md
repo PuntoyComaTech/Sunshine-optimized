@@ -3309,6 +3309,33 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
     </tr>
 </table>
 
+### vt_frames_in_flight
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            How many frames the VideoToolbox encoder may work on at once during a stream.
+            With 1, each frame is encoded before the next one is submitted. With 2 or 3, the next frame is submitted
+            while the previous one is still encoding, and each packet is sent as soon as its frame is done.
+            This lets the hardware encoder keep up with high resolutions and refresh rates that a single frame in
+            flight cannot reach, for example 2560x1440 HEVC at 120 fps on an M2 Pro, at the cost of a few
+            milliseconds of latency on frames that queue behind another one.
+            @note{This option only applies when using macOS.}
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            1
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Range</td>
+        <td colspan="2">1-3</td>
+    </tr>
+</table>
+
 ## VA-API Encoder
 
 ### vaapi_blbrc

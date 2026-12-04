@@ -759,6 +759,7 @@ namespace config {
       1,  // realtime
       -1,  // coder
       false,  // low_latency_rc
+      1,  // frames_in_flight
     },  // vt
 
     {
@@ -1743,6 +1744,7 @@ namespace config {
     int_f(vars, "vt_coder", video.vt.vt_coder, vt::coder_from_view);
     int_f(vars, "vt_realtime", video.vt.vt_realtime, vt::rt_from_view);
     bool_f(vars, "vt_low_latency_rc", video.vt.vt_low_latency_rc);
+    int_between_f(vars, "vt_frames_in_flight", video.vt.vt_frames_in_flight, {1, 3});
 
     std::string vaapi_quality;
     string_f(vars, "vaapi_quality", vaapi_quality);
