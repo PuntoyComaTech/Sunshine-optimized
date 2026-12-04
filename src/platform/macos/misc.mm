@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <future>
 #include <memory>
+#include <mutex>
 
 // platform includes
 #include <AppKit/AppKit.h>
@@ -514,12 +515,33 @@ namespace platf {
     // Unimplemented
   }
 
+  namespace {
+    std::mutex streaming_activity_mutex;  ///< Guards streaming_activity.
+    const void *streaming_activity = nullptr;  ///< Retained NSProcessInfo activity token while streaming.
+  }  // namespace
+
   void streaming_will_start() {
-    // Nothing to do
+    std::lock_guard lg {streaming_activity_mutex};
+    if (streaming_activity) {
+      return;
+    }
+    @autoreleasepool {
+      // Keeps App Nap and timer coalescing away from capture, encode and the network threads
+      // while a client is watching, and asks the scheduler to treat them as latency critical.
+      streaming_activity = CFBridgingRetain([[NSProcessInfo processInfo] beginActivityWithOptions:NSActivityUserInitiated | NSActivityLatencyCritical reason:@"Streaming to a Moonlight client"]);
+    }
   }
 
   void streaming_will_stop() {
-    // Nothing to do
+    std::lock_guard lg {streaming_activity_mutex};
+    if (!streaming_activity) {
+      return;
+    }
+    @autoreleasepool {
+      [[NSProcessInfo processInfo] endActivity:(__bridge id<NSObject>) streaming_activity];
+    }
+    CFRelease(streaming_activity);
+    streaming_activity = nullptr;
   }
 
   static pid_t g_restart_child_pid = 0;  ///< PID of the restarted child process for signal forwarding.
