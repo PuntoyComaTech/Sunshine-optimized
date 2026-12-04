@@ -326,6 +326,12 @@ API_AVAILABLE(macos(14.0))
     config.width = self.frameWidth;
     config.height = self.frameHeight;
     config.pixelFormat = self.pixelFormat;
+    if (self.colorMatrix) {
+      config.colorMatrix = self.colorMatrix;
+    }
+    if (self.colorSpaceName) {
+      config.colorSpaceName = self.colorSpaceName;
+    }
     config.showsCursor = YES;
     config.captureResolution = SCCaptureResolutionBest;
     config.preservesAspectRatio = YES;
@@ -348,13 +354,15 @@ API_AVAILABLE(macos(14.0))
   SCStream *stream = [self startConfiguredStream];
 
   // Apple documents only BGRA, l10r, 420v and 420f for SCStreamConfiguration.pixelFormat;
-  // 10-bit sessions request the undocumented (but in practice accepted) x420. If the
-  // runtime rejects it, retry with 8-bit 420v: VideoToolbox accepts 8-bit input into a
-  // Main10 encode session, so the negotiated stream survives with 8-bit-sourced content.
-  if (!stream && self.pixelFormat == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange) {
+  // 10-bit sessions request the undocumented (but in practice accepted) x420 or xf20. If the
+  // runtime rejects it, retry with 8-bit 420v or 420f in the same range: VideoToolbox accepts
+  // 8-bit input into a Main10 encode session, so the negotiated stream survives with
+  // 8-bit-sourced content.
+  const bool ten_bit = self.pixelFormat == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange || self.pixelFormat == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange;
+  if (!stream && ten_bit) {
     BOOST_LOG(warning) << "SCCapture 10-bit capture format was rejected, falling back to 8-bit capture"sv;
     @synchronized(self) {
-      self.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
+      self.pixelFormat = self.pixelFormat == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange ? kCVPixelFormatType_420YpCbCr8BiPlanarFullRange : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
       self.streamConfiguration.pixelFormat = self.pixelFormat;
     }
     stream = [self startConfiguredStream];
@@ -370,7 +378,11 @@ API_AVAILABLE(macos(14.0))
   self.stream = stream;
   [stream release];
 
-  BOOST_LOG(info) << "SCCapture stream configured: "sv << self.frameWidth << 'x' << self.frameHeight << " @ "sv << self.frameRate << " fps"sv;
+  const OSType format = self.pixelFormat;
+  const char fourcc[] = {(char) (format >> 24), (char) (format >> 16), (char) (format >> 8), (char) format, 0};
+  BOOST_LOG(info) << "SCCapture stream configured: "sv << self.frameWidth << 'x' << self.frameHeight << " @ "sv << self.frameRate << " fps, "sv
+                  << fourcc << ", matrix "sv << (self.colorMatrix ? [(__bridge NSString *) self.colorMatrix UTF8String] : "default")
+                  << ", color space "sv << (self.colorSpaceName ? [(__bridge NSString *) self.colorSpaceName UTF8String] : "default");
 
   // Starting the capture is what makes macOS show the privacy indicator, so its windows may only
   // exist now. Look again shortly after and drop them from the filter.

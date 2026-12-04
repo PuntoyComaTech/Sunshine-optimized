@@ -25,11 +25,13 @@ namespace platf::display_helpers {
      * @param plane Plane index; 0 is luma, 1 is interleaved chroma.
      */
     void fill_plane_black(void *base, std::size_t bytes, OSType format, std::size_t plane) {
-      if (format == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange) {
-        std::memset(base, plane == 0 ? 16 : 128, bytes);
-      } else if (format == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange) {
-        // x420 stores each 10-bit sample in the high bits of a 16-bit word.
-        const auto value = static_cast<std::uint16_t>((plane == 0 ? 64 : 512) << 6);
+      if (format == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange || format == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange) {
+        const auto black = format == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange ? 16 : 0;
+        std::memset(base, plane == 0 ? black : 128, bytes);
+      } else if (format == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange || format == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange) {
+        // x420 and xf20 store each 10-bit sample in the high bits of a 16-bit word.
+        const auto black = format == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange ? 64 : 0;
+        const auto value = static_cast<std::uint16_t>((plane == 0 ? black : 512) << 6);
         std::fill_n(static_cast<std::uint16_t *>(base), bytes / sizeof(std::uint16_t), value);
       } else {
         std::memset(base, 0, bytes);
@@ -60,6 +62,45 @@ namespace platf::display_helpers {
     }
 
     CVPixelBufferUnlockBaseAddress(pixel_buffer, 0);
+  }
+
+  OSType capture_pixel_format(int bit_depth, bool full_range) {
+    return with_color_range(bit_depth == 10 ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, full_range);
+  }
+
+  OSType with_color_range(OSType pixel_format, bool full_range) {
+    switch (pixel_format) {
+      case kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange:
+      case kCVPixelFormatType_420YpCbCr8BiPlanarFullRange:
+        return full_range ? kCVPixelFormatType_420YpCbCr8BiPlanarFullRange : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
+      case kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange:
+      case kCVPixelFormatType_420YpCbCr10BiPlanarFullRange:
+        return full_range ? kCVPixelFormatType_420YpCbCr10BiPlanarFullRange : kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange;
+      default:
+        return pixel_format;
+    }
+  }
+
+  CFStringRef capture_color_matrix(video::colorspace_e colorspace) {
+    switch (colorspace) {
+      case video::colorspace_e::rec601:
+        return kCGDisplayStreamYCbCrMatrix_ITU_R_601_4;
+      case video::colorspace_e::rec709:
+        return kCGDisplayStreamYCbCrMatrix_ITU_R_709_2;
+      default:
+        // CoreGraphics display streams have no BT.2020 matrix
+        return nullptr;
+    }
+  }
+
+  CFStringRef capture_color_space(video::colorspace_e colorspace) {
+    switch (colorspace) {
+      case video::colorspace_e::rec601:
+      case video::colorspace_e::rec709:
+        return kCGColorSpaceSRGB;
+      default:
+        return nullptr;
+    }
   }
 
   CGRect active_desktop_bounds(CGDirectDisplayID fallback_display) {

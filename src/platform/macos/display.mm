@@ -59,7 +59,7 @@ namespace platf {
 
     OSType videotoolbox_pixel_format(const video::config_t &config) {
       const auto colorspace {video::colorspace_from_client_config(config, false)};
-      return colorspace.bit_depth == 10 ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
+      return display_helpers::capture_pixel_format(colorspace.bit_depth, colorspace.full_range);
     }
 
     /**
@@ -258,6 +258,7 @@ namespace platf {
   struct av_display_t: public display_t {
     AVVideo *av_capture {};  ///< AV capture.
     CGDirectDisplayID display_id {};  ///< Display ID.
+    bool full_range {};  ///< Whether the client requested full-range video.
     std::unique_ptr<display_device::DisplayPowerGuardInterface> display_power_guard;  ///< Display power guard.
 
     ~av_display_t() override {
@@ -396,8 +397,9 @@ namespace platf {
         [capture](int width, int height) {
           [capture setFrameWidth:width frameHeight:height];
         },
-        [capture](int pixel_format) {
-          capture.pixelFormat = pixel_format;
+        [capture, full_range = full_range](int pixel_format) {
+          // The encoder picks the bit depth; the range stays what the client asked for
+          capture.pixelFormat = display_helpers::with_color_range(pixel_format, full_range);
         }
       );
     }
@@ -409,6 +411,7 @@ namespace platf {
   struct sc_display_t: public display_t {
     SCCapture *sc_capture {};  ///< ScreenCaptureKit capture controller.
     CGDirectDisplayID display_id {};  ///< Display ID.
+    bool full_range {};  ///< Whether the client requested full-range video.
     std::unique_ptr<display_device::DisplayPowerGuardInterface> display_power_guard;  ///< Display power guard.
 
     ~sc_display_t() override {
@@ -470,8 +473,9 @@ namespace platf {
         [capture](int width, int height) {
           [capture setFrameWidth:width frameHeight:height];
         },
-        [capture](int pixel_format) {
-          capture.pixelFormat = pixel_format;
+        [capture, full_range = full_range](int pixel_format) {
+          // The encoder picks the bit depth; the range stays what the client asked for
+          capture.pixelFormat = display_helpers::with_color_range(pixel_format, full_range);
         }
       );
     }
@@ -555,9 +559,12 @@ namespace platf {
           display_helpers::init_display_geometry(*display, display_id);
 
           if (hwdevice_type == platf::mem_type_e::videotoolbox) {
-            const auto pixel_format {videotoolbox_pixel_format(config)};
+            const auto colorspace {video::colorspace_from_client_config(config, false)};
             [display->sc_capture setFrameWidth:config.width frameHeight:config.height];
-            display->sc_capture.pixelFormat = pixel_format;
+            display->full_range = colorspace.full_range;
+            display->sc_capture.pixelFormat = videotoolbox_pixel_format(config);
+            display->sc_capture.colorMatrix = display_helpers::capture_color_matrix(colorspace.colorspace);
+            display->sc_capture.colorSpaceName = display_helpers::capture_color_space(colorspace.colorspace);
           }
 
           return display;
@@ -585,9 +592,9 @@ namespace platf {
     display->height = display->av_capture.frameHeight;
 
     if (hwdevice_type == platf::mem_type_e::videotoolbox) {
-      const auto pixel_format {videotoolbox_pixel_format(config)};
       [display->av_capture setFrameWidth:config.width frameHeight:config.height];
-      display->av_capture.pixelFormat = pixel_format;
+      display->full_range = video::colorspace_from_client_config(config, false).full_range;
+      display->av_capture.pixelFormat = videotoolbox_pixel_format(config);
     }
 
     return display;

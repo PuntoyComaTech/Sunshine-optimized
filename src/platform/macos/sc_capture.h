@@ -56,6 +56,14 @@ API_AVAILABLE(macos(14.0))
  */
 @property (nonatomic, assign) OSType pixelFormat;
 /**
+ * @brief YCbCr matrix for YCbCr output formats (a `kCGDisplayStreamYCbCrMatrix_*` constant), or NULL for the default.
+ */
+@property (nonatomic, assign) CFStringRef colorMatrix;
+/**
+ * @brief Color space to render into (a `kCGColorSpace*` name constant), or NULL for the display's own.
+ */
+@property (nonatomic, assign) CFStringRef colorSpaceName;
+/**
  * @brief Output frame width property.
  */
 @property (nonatomic, assign) int frameWidth;

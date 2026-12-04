@@ -177,9 +177,64 @@ TEST(DisplayHelpers, FillBlackZeroFillsPackedFormats) {
   CVPixelBufferRelease(pixel_buffer);
 }
 
+TEST(DisplayHelpers, FillBlack8BitFullRangeUsesZeroLumaAndNeutralChroma) {
+  CVPixelBufferRef pixel_buffer = make_pixel_buffer(kCVPixelFormatType_420YpCbCr8BiPlanarFullRange);
+  ASSERT_NE(pixel_buffer, nullptr);
+  platf::display_helpers::fill_black(pixel_buffer);
+
+  CVPixelBufferLockBaseAddress(pixel_buffer, kCVPixelBufferLock_ReadOnly);
+  EXPECT_TRUE(plane_is<std::uint8_t>(pixel_buffer, 0, 0));
+  EXPECT_TRUE(plane_is<std::uint8_t>(pixel_buffer, 1, 128));
+  CVPixelBufferUnlockBaseAddress(pixel_buffer, kCVPixelBufferLock_ReadOnly);
+
+  CVPixelBufferRelease(pixel_buffer);
+}
+
+TEST(DisplayHelpers, FillBlack10BitFullRangeUsesZeroLumaAndNeutralChroma) {
+  CVPixelBufferRef pixel_buffer = make_pixel_buffer(kCVPixelFormatType_420YpCbCr10BiPlanarFullRange);
+  ASSERT_NE(pixel_buffer, nullptr);
+  platf::display_helpers::fill_black(pixel_buffer);
+
+  CVPixelBufferLockBaseAddress(pixel_buffer, kCVPixelBufferLock_ReadOnly);
+  EXPECT_TRUE(plane_is<std::uint16_t>(pixel_buffer, 0, 0));
+  EXPECT_TRUE(plane_is<std::uint16_t>(pixel_buffer, 1, 512 << 6));
+  CVPixelBufferUnlockBaseAddress(pixel_buffer, kCVPixelBufferLock_ReadOnly);
+
+  CVPixelBufferRelease(pixel_buffer);
+}
+
 TEST(DisplayHelpers, FilledBuffersConvertToRgbBlack) {
   expect_converts_to_black(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange);
   expect_converts_to_black(kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange);
+  expect_converts_to_black(kCVPixelFormatType_420YpCbCr8BiPlanarFullRange);
+  expect_converts_to_black(kCVPixelFormatType_420YpCbCr10BiPlanarFullRange);
+}
+
+TEST(DisplayHelpers, CapturePixelFormatFollowsBitDepthAndRange) {
+  using platf::display_helpers::capture_pixel_format;
+  EXPECT_EQ(capture_pixel_format(8, false), kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange);
+  EXPECT_EQ(capture_pixel_format(8, true), kCVPixelFormatType_420YpCbCr8BiPlanarFullRange);
+  EXPECT_EQ(capture_pixel_format(10, false), kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange);
+  EXPECT_EQ(capture_pixel_format(10, true), kCVPixelFormatType_420YpCbCr10BiPlanarFullRange);
+}
+
+TEST(DisplayHelpers, WithColorRangeKeepsLayoutAndSwitchesRange) {
+  using platf::display_helpers::with_color_range;
+  EXPECT_EQ(with_color_range(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, true), kCVPixelFormatType_420YpCbCr8BiPlanarFullRange);
+  EXPECT_EQ(with_color_range(kCVPixelFormatType_420YpCbCr8BiPlanarFullRange, false), kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange);
+  EXPECT_EQ(with_color_range(kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange, true), kCVPixelFormatType_420YpCbCr10BiPlanarFullRange);
+  EXPECT_EQ(with_color_range(kCVPixelFormatType_420YpCbCr10BiPlanarFullRange, false), kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange);
+  EXPECT_EQ(with_color_range(kCVPixelFormatType_32BGRA, true), kCVPixelFormatType_32BGRA);
+}
+
+TEST(DisplayHelpers, CaptureColorTagsFollowTheStreamColorspace) {
+  using namespace platf::display_helpers;
+  EXPECT_TRUE(CFEqual(capture_color_matrix(video::colorspace_e::rec601), kCGDisplayStreamYCbCrMatrix_ITU_R_601_4));
+  EXPECT_TRUE(CFEqual(capture_color_matrix(video::colorspace_e::rec709), kCGDisplayStreamYCbCrMatrix_ITU_R_709_2));
+  EXPECT_EQ(capture_color_matrix(video::colorspace_e::bt2020), nullptr);
+  EXPECT_TRUE(CFEqual(capture_color_space(video::colorspace_e::rec601), kCGColorSpaceSRGB));
+  EXPECT_TRUE(CFEqual(capture_color_space(video::colorspace_e::rec709), kCGColorSpaceSRGB));
+  EXPECT_EQ(capture_color_space(video::colorspace_e::bt2020), nullptr);
 }
 
 TEST(DisplayHelpers, ScaledDisplayKeepsPhysicalSizeAndUsesLogicalBounds) {
