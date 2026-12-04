@@ -20,7 +20,7 @@ port with that identity. See [docs/clipboard.md](../../docs/clipboard.md) for th
 Diagnostics: `--hosts <out.json>` writes the paired hosts and addresses found in Moonlight's settings (no keys or
 certificates). `--probe <out.json> [host:port]` opens the clipboard channel to every paired host (or to the given
 address), pings it and writes what the host answered, for example `HTTP 409` when no stream is running; it does not
-touch the clipboard. `--dump <out.json>`, `--set-text <file>` and `--set-image <png>` read or set the clipboard; run them in
+touch the clipboard. `--dump <out.json>`, `--set-text <file>`, `--set-html <file>` and `--set-image <png>` read or set the clipboard; run them in
 the desktop session (for example from a one-shot scheduled task), not over SSH.
 
 ## Build

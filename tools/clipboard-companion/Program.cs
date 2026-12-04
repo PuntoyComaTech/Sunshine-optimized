@@ -19,7 +19,7 @@ static class Program
     //   SunshineClipboard.exe --run               the background sync (started by the logon task)
     //   SunshineClipboard.exe --hosts <out.json>  write what was found in Moonlight's settings (no secrets)
     //   SunshineClipboard.exe --probe <out.json> [host:port]   open the channel to each paired host and ping it
-    //   SunshineClipboard.exe --dump <out.json> | --set-text <file> | --set-image <png>   clipboard diagnostics
+    //   SunshineClipboard.exe --dump <out.json> | --set-text <file> | --set-html <file> | --set-image <png>   clipboard diagnostics
     // Clipboard diagnostics must run in the user's desktop session (e.g. a one-shot scheduled task), not over SSH.
     [STAThread]
     static int Main(string[] args)
@@ -51,6 +51,7 @@ static class Program
                 case "--dump" when args.Length >= 2: return Dump(args[1]);
                 case "--set-text" when args.Length >= 2: return SetText(args[1]);
                 case "--set-image" when args.Length >= 2: return SetImage(args[1]);
+                case "--set-html" when args.Length >= 2: return SetHtml(args[1]);
                 case "--version": Console.Out.WriteLine(Version); return 0;
                 default: return 2;
             }
@@ -59,7 +60,7 @@ static class Program
         {
             if (mode is "--install" or "--install-interactive" or "--uninstall" && !quiet)
                 MessageBoxW(IntPtr.Zero, e.Message, "Sunshine clipboard companion", 0x10 /* MB_ICONERROR */);
-            if (args.Length >= 2 && mode is "--hosts" or "--probe" or "--dump" or "--set-text" or "--set-image")
+            if (args.Length >= 2 && mode is "--hosts" or "--probe" or "--dump" or "--set-text" or "--set-image" or "--set-html")
                 File.WriteAllText(args[1] + ".err", e.ToString());
             Console.Error.WriteLine(e.Message);
             return 1;
@@ -166,6 +167,19 @@ static class Program
     {
         var dib = Images.PngToDib(File.ReadAllBytes(file));
         return Set(file, new[] { (CF_DIB, dib) });
+    }
+
+    /// <summary>Puts the file's HTML on the clipboard (CF_HTML), with the same file's text as the plain-text form.</summary>
+    static int SetHtml(string file)
+    {
+        var html = File.ReadAllBytes(file);
+        var clip = new Clip();
+        clip.Items[Fmt.Html] = html;
+        clip.Items[Fmt.Text] = Encoding.UTF8.GetBytes(System.Net.WebUtility.HtmlDecode(System.Text.RegularExpressions.Regex.Replace(Encoding.UTF8.GetString(html), "<[^>]*>", "")));
+        var hwnd = CreateMessageWindow("SunshineClipboardTool", (h, m, w, l) => DefWindowProcW(h, m, w, l));
+        if (!Board.Write(hwnd, clip)) throw new IOException("writing the clipboard failed");
+        File.WriteAllText(file + ".time", DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff"));
+        return 0;
     }
 
     static byte[] Unicode(string s) { var b = Encoding.Unicode.GetBytes(s); Array.Resize(ref b, b.Length + 2); return b; }
