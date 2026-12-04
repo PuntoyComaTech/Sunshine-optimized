@@ -3278,6 +3278,37 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
     </tr>
 </table>
 
+### vt_low_latency_rc
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Request VideoToolbox's low-latency rate control
+            (`kVTVideoEncoderSpecification_EnableLowLatencyRateControl`).
+            On Apple silicon this mode can roughly halve the hardware encoder's throughput at high resolutions,
+            for example 2560x1440 HEVC at about 98 fps instead of about 200 fps on an M4, which caps the stream's
+            frame rate. When disabled, standard rate control is used, still in realtime mode with no frame reordering,
+            so each frame is returned before the next one is submitted, and each one-second window is held to the
+            configured bitrate.
+            @note{This option only applies when using macOS. Encoders that reject low-latency rate control fall back
+            to standard rate control.}
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            disabled
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            vt_low_latency_rc = enabled
+            @endcode</td>
+    </tr>
+</table>
+
 ## VA-API Encoder
 
 ### vaapi_blbrc

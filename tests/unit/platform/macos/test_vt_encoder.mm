@@ -282,11 +282,18 @@ TEST(VTEncoder, RejectsSampleWithoutDataBuffer) {
   EXPECT_TRUE(out.empty());
 }
 
-TEST(VTEncoder, TriesLowLatencyFirstExceptForHevcOnIntel) {
-  EXPECT_TRUE(platf::vt::try_low_latency(kCMVideoCodecType_H264, true));
-  EXPECT_TRUE(platf::vt::try_low_latency(kCMVideoCodecType_HEVC, true));
-  EXPECT_TRUE(platf::vt::try_low_latency(kCMVideoCodecType_H264, false));
-  EXPECT_FALSE(platf::vt::try_low_latency(kCMVideoCodecType_HEVC, false));
+TEST(VTEncoder, TriesLowLatencyFirstExceptForHevcOnIntelWhenRequested) {
+  EXPECT_TRUE(platf::vt::try_low_latency(kCMVideoCodecType_H264, true, true));
+  EXPECT_TRUE(platf::vt::try_low_latency(kCMVideoCodecType_HEVC, true, true));
+  EXPECT_TRUE(platf::vt::try_low_latency(kCMVideoCodecType_H264, false, true));
+  EXPECT_FALSE(platf::vt::try_low_latency(kCMVideoCodecType_HEVC, false, true));
+}
+
+TEST(VTEncoder, UsesStandardRateControlUnlessLowLatencyIsRequested) {
+  EXPECT_FALSE(platf::vt::try_low_latency(kCMVideoCodecType_H264, true, false));
+  EXPECT_FALSE(platf::vt::try_low_latency(kCMVideoCodecType_HEVC, true, false));
+  EXPECT_FALSE(platf::vt::try_low_latency(kCMVideoCodecType_H264, false, false));
+  EXPECT_FALSE(platf::vt::try_low_latency(kCMVideoCodecType_HEVC, false, false));
 }
 
 TEST(VTEncoder, CoderSettingMapsToH264EntropyMode) {

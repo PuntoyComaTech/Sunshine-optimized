@@ -128,6 +128,7 @@ namespace config {
     struct {
       int vt_realtime;  ///< Whether VideoToolbox uses realtime encoding mode.
       int vt_coder;  ///< VideoToolbox entropy-coding mode.
+      bool vt_low_latency_rc;  ///< Whether VideoToolbox sessions request low-latency rate control.
     } vt;  ///< VideoToolbox encoder options.
 
     struct {

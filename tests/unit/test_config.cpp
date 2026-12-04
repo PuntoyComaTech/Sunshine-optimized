@@ -67,6 +67,10 @@ TEST(ConfigDefaultsTest, TreatsFp16SdrCapturesAsLinear) {
   EXPECT_FALSE(config::video.fp16_sdr_gamma_encoded);
 }
 
+TEST(ConfigDefaultsTest, UsesStandardVideoToolboxRateControl) {
+  EXPECT_FALSE(config::video.vt.vt_low_latency_rc);
+}
+
 TEST(ConfigDefaultsTest, PreservesAmdEncoderNumericDefaults) {
   EXPECT_EQ(config::video.amd.amd_usage_h264, 1);
   EXPECT_EQ(config::video.amd.amd_usage_hevc, 1);
@@ -218,6 +222,21 @@ TEST_F(ConfigPersistenceTest, ParsesFp16SdrGammaEncodedOption) {
 
   config::apply_config_for_test("fp16_sdr_gamma_encoded = disabled\n");
   EXPECT_FALSE(config::video.fp16_sdr_gamma_encoded);
+}
+
+/**
+ * @brief Verify the VideoToolbox low-latency rate-control option parses enabled and disabled values.
+ */
+TEST_F(ConfigPersistenceTest, ParsesVideoToolboxLowLatencyRateControlOption) {
+  const auto apps_file = config_file().parent_path() / "sunshine_test_config_apps.json";
+  ASSERT_EQ(file_handler::write_file(apps_file.string().c_str(), "{}"), 0);
+  config::stream.file_apps = apps_file.string();
+
+  config::apply_config_for_test("vt_low_latency_rc = enabled\n");
+  EXPECT_TRUE(config::video.vt.vt_low_latency_rc);
+
+  config::apply_config_for_test("vt_low_latency_rc = disabled\n");
+  EXPECT_FALSE(config::video.vt.vt_low_latency_rc);
 }
 
 /**

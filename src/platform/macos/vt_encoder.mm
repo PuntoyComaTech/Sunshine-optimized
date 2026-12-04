@@ -61,7 +61,7 @@ namespace {
 #else
       constexpr bool arm64 = false;
 #endif
-      const bool try_low_latency = platf::vt::try_low_latency(codec, arm64);
+      const bool try_low_latency = platf::vt::try_low_latency(codec, arm64, config::video.vt.vt_low_latency_rc);
       bool low_latency = try_low_latency && create_session(codec, config, true);
       if (!low_latency && !create_session(codec, config, false)) {
         BOOST_LOG(error) << "VideoToolbox could not create a compression session"sv;
@@ -522,8 +522,8 @@ namespace platf::vt {
     return ok;
   }
 
-  bool try_low_latency(CMVideoCodecType codec, bool arm64) {
-    return codec == kCMVideoCodecType_H264 || arm64;
+  bool try_low_latency(CMVideoCodecType codec, bool arm64, bool requested) {
+    return requested && (codec == kCMVideoCodecType_H264 || arm64);
   }
 
   CFStringRef h264_entropy_mode(int coder) {

@@ -30,15 +30,20 @@ namespace platf::vt {
   /**
    * @brief Decide whether to request low-latency rate control before standard rate control.
    *
-   * A session without low-latency rate control is always tried next, so encoders that reject
-   * it still get a session. FFmpeg only enabled it for HEVC on Apple silicon, so HEVC on Intel
-   * goes straight to standard rate control.
+   * Low-latency rate control is opt-in through `vt_low_latency_rc`: on Apple silicon it caps
+   * the hardware encoder well below its standard rate-control throughput at high resolutions
+   * (for example 2560x1440 HEVC at about 98 fps instead of about 200 fps on an M4), while
+   * standard rate control with realtime mode and no frame reordering is still one frame in,
+   * one frame out. When requested, a session without low-latency rate control is always tried
+   * next, so encoders that reject it still get a session. FFmpeg only enabled it for HEVC on
+   * Apple silicon, so HEVC on Intel goes straight to standard rate control.
    *
    * @param codec CoreMedia codec type of the session.
    * @param arm64 Whether the host is Apple silicon.
+   * @param requested Whether the `vt_low_latency_rc` setting asks for low-latency rate control.
    * @return True when low-latency rate control should be tried first.
    */
-  bool try_low_latency(CMVideoCodecType codec, bool arm64);
+  bool try_low_latency(CMVideoCodecType codec, bool arm64, bool requested);
 
   /**
    * @brief Map the `vt_coder` setting to an H.264 entropy mode.
