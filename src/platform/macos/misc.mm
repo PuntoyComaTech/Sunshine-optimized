@@ -29,6 +29,7 @@
 #include <fcntl.h>
 #include <Foundation/Foundation.h>
 #include <ifaddrs.h>
+#include <mach/mach_time.h>
 #include <mach-o/dyld.h>
 #include <net/if_dl.h>
 #include <poll.h>
@@ -1049,22 +1050,54 @@ namespace platf {
   }
 
   /**
-   * @brief macOS high-precision timer implementation backed by a worker thread.
+   * @brief macOS high-precision timer using mach_wait_until with a short final spin.
    */
   class macos_high_precision_timer: public high_precision_timer {
   public:
+    macos_high_precision_timer() {
+      mach_timebase_info(&timebase);
+    }
+
     void sleep_for(const std::chrono::nanoseconds &duration) override {
-      std::this_thread::sleep_for(duration);
+      const auto ns = duration.count();
+      if (ns <= 0 || timebase.numer == 0) {
+        return;
+      }
+
+      // Convert nanoseconds to mach_absolute_time ticks using 128-bit arithmetic to avoid overflow.
+      const auto ns_to_ticks = [this](std::int64_t value_ns) -> uint64_t {
+        return static_cast<uint64_t>((static_cast<unsigned __int128>(value_ns) * timebase.denom) / timebase.numer);
+      };
+
+      const uint64_t now = mach_absolute_time();
+      const uint64_t deadline = now + ns_to_ticks(ns);
+
+      // Wake slightly early and finish with a short yield loop to absorb macOS timer slack
+      // on sub-millisecond UDP packet pacing intervals.
+      constexpr std::int64_t spin_margin_ns = 100'000;  // 100 us
+      if (ns > spin_margin_ns) {
+        mach_wait_until(deadline - ns_to_ticks(spin_margin_ns));
+      }
+      while (mach_absolute_time() < deadline) {
+#if defined(__arm64__) || defined(__aarch64__)
+        __asm__ volatile("yield");
+#else
+        std::this_thread::yield();
+#endif
+      }
     }
 
     /**
-     * @brief Explicitly report that the thread-based timer is always available.
+     * @brief Explicitly report that the timer is always available.
      *
-     * @return True because sleeping needs no additional timer resource.
+     * @return True because mach_wait_until needs no additional timer resource.
      */
     explicit operator bool() override {
-      return true;
+      return timebase.numer != 0;
     }
+
+  private:
+    mach_timebase_info_data_t timebase {};
   };
 
   std::unique_ptr<high_precision_timer> create_high_precision_timer() {

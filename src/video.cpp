@@ -3292,7 +3292,12 @@ namespace video {
     auto hdr_event = mail->event<hdr_info_t>(mail::hdr);
 
     // Encoding takes place on this thread
+    platf::set_thread_name("video::encode");
+#ifdef __APPLE__
+    platf::adjust_thread_priority(platf::thread_priority_e::critical);
+#else
     platf::adjust_thread_priority(platf::thread_priority_e::high);
+#endif
 
     while (!shutdown_event->peek() && images->running()) {
       // Wait for the main capture event when the display is being reinitialized

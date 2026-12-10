@@ -1614,7 +1614,11 @@ namespace stream {
 
     // Video traffic is sent on this thread
     platf::set_thread_name("stream::videoBroadcast");
+#ifdef __APPLE__
+    platf::adjust_thread_priority(platf::thread_priority_e::critical);
+#else
     platf::adjust_thread_priority(platf::thread_priority_e::high);
+#endif
 
     logging::min_max_avg_periodic_logger<double> frame_processing_latency_logger(debug, "Frame processing latency", "ms");
 
