@@ -4,6 +4,9 @@
  */
 #import "sc_capture.h"
 
+// platform includes
+#import <os/lock.h>
+
 // local includes
 #include "src/logging.h"
 
@@ -63,7 +66,10 @@ static BOOL isUsableImageSampleBuffer(CMSampleBufferRef sampleBuffer) {
 }
 
 API_AVAILABLE(macos(14.0))
-@implementation SCCapture
+@implementation SCCapture {
+  os_unfair_lock _frameLock;
+  dispatch_queue_t _sampleHandlerQueue;
+}
 
 + (BOOL)isAvailable {
   if (@available(macOS 14.0, *)) {
@@ -102,9 +108,17 @@ API_AVAILABLE(macos(14.0))
   return nil;
 }
 
+- (instancetype)init {
+  self = [super init];
+  if (self) {
+    _frameLock = OS_UNFAIR_LOCK_INIT;
+  }
+  return self;
+}
+
 - (instancetype)initWithDisplay:(CGDirectDisplayID)displayID
                       frameRate:(int)frameRate {
-  self = [super init];
+  self = [self init];
   if (self) {
     CGDisplayModeRef mode = CGDisplayCopyDisplayMode(displayID);
 
@@ -136,6 +150,10 @@ API_AVAILABLE(macos(14.0))
 
 - (void)dealloc {
   [self stopCapture];
+  if (_sampleHandlerQueue) {
+    dispatch_release(_sampleHandlerQueue);
+    _sampleHandlerQueue = NULL;
+  }
   self.shareableContent = nil;
 
   [super dealloc];
@@ -206,19 +224,21 @@ API_AVAILABLE(macos(14.0))
 }
 
 - (void)storeSampleBuffer:(CMSampleBufferRef)sampleBuffer {
-  @synchronized(self) {
-    if (self.stopping) {
-      return;
-    }
-
+  CMSampleBufferRef previous = NULL;
+  os_unfair_lock_lock(&_frameLock);
+  if (!self.stopping) {
     BOOL shouldSignal = self.latestSampleBuffer == NULL;
-
-    [self clearLatestSampleBuffer];
+    previous = self.latestSampleBuffer;
     self.latestSampleBuffer = (CMSampleBufferRef) CFRetain(sampleBuffer);
 
     if (shouldSignal && self.frameSignal) {
       dispatch_semaphore_signal(self.frameSignal);
     }
+  }
+  os_unfair_lock_unlock(&_frameLock);
+
+  if (previous) {
+    CFRelease(previous);
   }
 }
 
@@ -269,9 +289,13 @@ API_AVAILABLE(macos(14.0))
 }
 
 - (SCStream *)startConfiguredStream {
+  if (!_sampleHandlerQueue) {
+    dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0);
+    _sampleHandlerQueue = dispatch_queue_create("sunshine.sc_capture.frames", attr);
+  }
   SCStream *stream = [[SCStream alloc] initWithFilter:self.contentFilter configuration:self.streamConfiguration delegate:self];
   NSError *output_error = nil;
-  if (!stream || ![stream addStreamOutput:self type:SCStreamOutputTypeScreen sampleHandlerQueue:nil error:&output_error]) {
+  if (!stream || ![stream addStreamOutput:self type:SCStreamOutputTypeScreen sampleHandlerQueue:_sampleHandlerQueue error:&output_error]) {
     BOOST_LOG(error) << "SCCapture failed to create stream output: "sv << error_description(output_error);
     [stream release];
     return nil;
@@ -300,18 +324,26 @@ API_AVAILABLE(macos(14.0))
   dispatch_semaphore_t capture_signal = nil;
 
   @synchronized(self) {
-    [self clearLatestSampleBuffer];
+    os_unfair_lock_lock(&_frameLock);
+    CMSampleBufferRef stale = self.latestSampleBuffer;
+    self.latestSampleBuffer = NULL;
     [self releaseCaptureSignals];
 
     self.stopping = NO;
     self.streamFailed = NO;
     self.captureSignal = dispatch_semaphore_create(0);
     self.frameSignal = dispatch_semaphore_create(0);
+    os_unfair_lock_unlock(&_frameLock);
+    if (stale) {
+      CFRelease(stale);
+    }
 
     SCDisplay *display = [self findDisplayWithIDRetrying:self.displayID];
     if (!display) {
       BOOST_LOG(error) << "SCCapture display not found after retries: "sv << self.displayID;
+      os_unfair_lock_lock(&_frameLock);
       [self releaseCaptureSignals];
+      os_unfair_lock_unlock(&_frameLock);
       return nil;
     }
 
@@ -370,7 +402,9 @@ API_AVAILABLE(macos(14.0))
 
   if (!stream) {
     @synchronized(self) {
+      os_unfair_lock_lock(&_frameLock);
       [self releaseCaptureSignals];
+      os_unfair_lock_unlock(&_frameLock);
     }
     return nil;
   }
@@ -395,11 +429,11 @@ API_AVAILABLE(macos(14.0))
 }
 
 - (CMSampleBufferRef)copyLatestSampleBuffer {
-  @synchronized(self) {
-    CMSampleBufferRef sampleBuffer = self.latestSampleBuffer;
-    self.latestSampleBuffer = NULL;
-    return sampleBuffer;
-  }
+  os_unfair_lock_lock(&_frameLock);
+  CMSampleBufferRef sampleBuffer = self.latestSampleBuffer;
+  self.latestSampleBuffer = NULL;
+  os_unfair_lock_unlock(&_frameLock);
+  return sampleBuffer;
 }
 
 - (void)stream:(SCStream *)stream didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer ofType:(SCStreamOutputType)type {
@@ -416,12 +450,10 @@ API_AVAILABLE(macos(14.0))
 }
 
 - (void)stream:(SCStream *)stream didStopWithError:(NSError *)stop_error {
-  @synchronized(self) {
-    if (self.stopping) {
-      return;
-    }
-
-    BOOST_LOG(error) << "SCCapture stream stopped: "sv << error_description(stop_error);
+  BOOL should_log = NO;
+  os_unfair_lock_lock(&_frameLock);
+  if (!self.stopping) {
+    should_log = YES;
     self.streamFailed = YES;
 
     // Wake the capture loop so the pipeline tears down and reinitializes.
@@ -432,21 +464,33 @@ API_AVAILABLE(macos(14.0))
       dispatch_semaphore_signal(self.captureSignal);
     }
   }
+  os_unfair_lock_unlock(&_frameLock);
+
+  if (should_log) {
+    BOOST_LOG(error) << "SCCapture stream stopped: "sv << error_description(stop_error);
+  }
 }
 
 - (void)stopCapture {
   SCStream *stream = nil;
+  CMSampleBufferRef stale = NULL;
 
   @synchronized(self) {
+    os_unfair_lock_lock(&_frameLock);
     self.stopping = YES;
+    stale = self.latestSampleBuffer;
+    self.latestSampleBuffer = NULL;
+    [self releaseCaptureSignals];
+    os_unfair_lock_unlock(&_frameLock);
 
     stream = [self.stream retain];
     self.stream = nil;
     self.contentFilter = nil;
     self.streamConfiguration = nil;
+  }
 
-    [self clearLatestSampleBuffer];
-    [self releaseCaptureSignals];
+  if (stale) {
+    CFRelease(stale);
   }
 
   if (stream) {
