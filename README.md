@@ -51,8 +51,12 @@
 Upstream Sunshine with a small set of reviewed changes that make an Apple silicon Mac a much faster
 streaming host. Everything else is upstream Sunshine; the network-facing server code is unchanged.
 
-* **2560x1440 at 120 fps.** VideoToolbox can encode two frames at once (`vt_frames_in_flight = 2`) and uses
+* **2560x1440 at 120-144 fps.** VideoToolbox can encode two frames at once (`vt_frames_in_flight = 2`) and uses
   standard (still realtime) rate control by default. Upstream tops out around 80-90 fps at 1440p.
+* **Low-latency macOS capture, encode and send pipeline.** ScreenCaptureKit delivers on a `USER_INTERACTIVE`
+  queue with `os_unfair_lock`, native VideoToolbox skips unnecessary CPU `CVPixelBuffer` locking and
+  pre-reserves Annex-B output buffers, `send_batch()` batches UDP video packets with Darwin `sendmsg_x`,
+  and UDP pacing uses `mach_wait_until` with `USER_INTERACTIVE` encode/broadcast threads.
 * **Correct colors.** Capture uses the color range and matrix the client asks for (full range with Moonlight 6.2).
 * **Steady latency on headless Macs.** A latency-critical activity keeps App Nap and timer coalescing away while
   streaming.

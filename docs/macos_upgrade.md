@@ -7,8 +7,12 @@ latency and correct colors. Everything else is upstream Sunshine.
 
 | Change | Effect |
 |--------|--------|
-| [`vt_frames_in_flight`](configuration.md#vt_frames_in_flight) (1-3) | VideoToolbox may encode the next frame while the previous one is still in the encoder, and each packet is sent as soon as its frame is done. With 2, an M2 Pro streams 2560x1440 HEVC at 120 fps; with 1 it tops out around 87 fps. |
+| [`vt_frames_in_flight`](configuration.md#vt_frames_in_flight) (1-3) | VideoToolbox may encode the next frame while the previous one is still in the encoder, and each packet is sent as soon as its frame is done. With 2, an M2 Pro streams 2560x1440 HEVC at 120 fps (and an M4 sustains 144 fps); with 1 it tops out around 87-113 fps. |
 | [`vt_low_latency_rc`](configuration.md#vt_low_latency_rc), now opt-in | VideoToolbox's low-latency rate control roughly halves the Apple silicon encoder's throughput at high resolutions. Standard rate control (still realtime, no frame reordering) is now the default. |
+| Batched UDP sends via `sendmsg_x` | `platf::send_batch()` on macOS now sends up to 64 UDP packets in a single `sendmsg_x` syscall (stack-allocated, zero heap allocations per batch) instead of falling back to 40-150 individual `sendmsg` calls per frame. |
+| `mach_wait_until` pacing timer & critical video thread QoS | Replaces `std::this_thread::sleep_for` in `macos_high_precision_timer` with `mach_wait_until` plus a 100 us final yield spin, and elevates `video::encode` and `stream::videoBroadcast` to `QOS_CLASS_USER_INTERACTIVE`. |
+| User-interactive ScreenCaptureKit queue & `os_unfair_lock` | Delivers ScreenCaptureKit frames on a dedicated `QOS_CLASS_USER_INTERACTIVE` serial queue instead of the default-priority queue, and replaces `@synchronized(self)` on the hot frame-latch path with `os_unfair_lock`. |
+| Zero-copy VideoToolbox capture & early IOSurface release | Skips `CVPixelBufferLockBaseAddress` on the native VideoToolbox path (CPU never reads pixel data), pre-reserves the Annex-B output vector, releases captured IOSurfaces before Annex-B conversion, and requests `MaximizePowerEfficiency = false`. |
 | Color range and matrix from the client | Capture in the range (full or limited) and matrix (Rec. 601 or 709) the client asked for, rendered to sRGB. Moonlight 6.2 asks for full range; before, it got limited range and washed-out blacks. |
 | Latency-critical activity while streaming | A host with no visible window (a LaunchAgent, a headless Mac) is no longer put under App Nap or timer coalescing during a stream. |
 | VideoToolbox property log, `MaxFrameDelayCount = 0` | A debug log shows exactly how each encoder session was configured. |
