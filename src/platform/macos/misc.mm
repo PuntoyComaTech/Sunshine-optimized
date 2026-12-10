@@ -14,9 +14,11 @@
 
 // standard includes
 #include <algorithm>
+#include <array>
 #include <future>
 #include <memory>
 #include <mutex>
+#include <vector>
 
 // platform includes
 #include <AppKit/AppKit.h>
@@ -29,6 +31,7 @@
 #include <ifaddrs.h>
 #include <mach-o/dyld.h>
 #include <net/if_dl.h>
+#include <poll.h>
 #include <pwd.h>
 #include <sys/qos.h>
 #include <UserNotifications/UserNotifications.h>
@@ -676,9 +679,154 @@ namespace platf {
     return saddr_v6;
   }
 
+  namespace {
+    // Darwin XNU batched send syscall (bsd/sys/socket.h, available since macOS 10.11).
+    struct msghdr_x {
+      void *msg_name;
+      socklen_t msg_namelen;
+      struct iovec *msg_iov;
+      int msg_iovlen;
+      void *msg_control;
+      socklen_t msg_controllen;
+      int msg_flags;
+      size_t msg_datalen;
+    };
+
+    using sendmsg_x_fn = ssize_t (*)(int, const struct msghdr_x *, u_int, int);
+
+    sendmsg_x_fn resolve_sendmsg_x() {
+      static const auto fn = reinterpret_cast<sendmsg_x_fn>(dlsym(RTLD_DEFAULT, "sendmsg_x"));
+      return fn;
+    }
+
+    union pktinfo_cmsg_buf_t {
+      char buf[std::max(CMSG_SPACE(sizeof(struct in_pktinfo)), CMSG_SPACE(sizeof(struct in6_pktinfo)))];
+      struct cmsghdr alignment;
+    };
+
+    socklen_t populate_source_pktinfo(pktinfo_cmsg_buf_t &cmbuf, const boost::asio::ip::address &source_address) {
+      struct msghdr msg = {};
+      msg.msg_control = cmbuf.buf;
+      msg.msg_controllen = sizeof(cmbuf.buf);
+
+      auto pktinfo_cm = CMSG_FIRSTHDR(&msg);
+      if (source_address.is_v6()) {
+        struct in6_pktinfo pktInfo {};
+        struct sockaddr_in6 saddr_v6 = to_sockaddr(source_address.to_v6(), 0);
+        pktInfo.ipi6_addr = saddr_v6.sin6_addr;
+        pktInfo.ipi6_ifindex = 0;
+
+        pktinfo_cm->cmsg_level = IPPROTO_IPV6;
+        pktinfo_cm->cmsg_type = IPV6_PKTINFO;
+        pktinfo_cm->cmsg_len = CMSG_LEN(sizeof(pktInfo));
+        memcpy(CMSG_DATA(pktinfo_cm), &pktInfo, sizeof(pktInfo));
+        return CMSG_SPACE(sizeof(pktInfo));
+      }
+
+      struct in_pktinfo pktInfo {};
+      struct sockaddr_in saddr_v4 = to_sockaddr(source_address.to_v4(), 0);
+      pktInfo.ipi_spec_dst = saddr_v4.sin_addr;
+      pktInfo.ipi_ifindex = 0;
+
+      pktinfo_cm->cmsg_level = IPPROTO_IP;
+      pktinfo_cm->cmsg_type = IP_PKTINFO;
+      pktinfo_cm->cmsg_len = CMSG_LEN(sizeof(pktInfo));
+      memcpy(CMSG_DATA(pktinfo_cm), &pktInfo, sizeof(pktInfo));
+      return CMSG_SPACE(sizeof(pktInfo));
+    }
+  }  // namespace
+
   bool send_batch(const batched_send_info_t &send_info) {
-    // Fall back to unbatched send calls
-    return false;
+    const auto sendmsg_x_call = resolve_sendmsg_x();
+    if (!sendmsg_x_call || send_info.block_count == 0) {
+      return false;
+    }
+
+    const auto sockfd = (int) send_info.native_socket;
+
+    struct sockaddr_in taddr_v4 = {};
+    struct sockaddr_in6 taddr_v6 = {};
+    void *msg_name = nullptr;
+    socklen_t msg_namelen = 0;
+    if (send_info.target_address.is_v6()) {
+      taddr_v6 = to_sockaddr(send_info.target_address.to_v6(), send_info.target_port);
+      msg_name = &taddr_v6;
+      msg_namelen = sizeof(taddr_v6);
+    } else {
+      taddr_v4 = to_sockaddr(send_info.target_address.to_v4(), send_info.target_port);
+      msg_name = &taddr_v4;
+      msg_namelen = sizeof(taddr_v4);
+    }
+
+    pktinfo_cmsg_buf_t cmbuf {};
+    const socklen_t cmbuflen = populate_source_pktinfo(cmbuf, send_info.source_address);
+
+    constexpr size_t stack_batch_cap = 64;
+    const size_t iovs_per_msg = send_info.headers ? 2 : 1;
+
+    std::array<msghdr_x, stack_batch_cap> stack_msgs;
+    std::array<iovec, stack_batch_cap * 2> stack_iovs;
+    std::vector<msghdr_x> heap_msgs;
+    std::vector<iovec> heap_iovs;
+
+    msghdr_x *msgs = stack_msgs.data();
+    iovec *iovs = stack_iovs.data();
+    if (send_info.block_count > stack_batch_cap) {
+      heap_msgs.resize(send_info.block_count);
+      heap_iovs.resize(send_info.block_count * iovs_per_msg);
+      msgs = heap_msgs.data();
+      iovs = heap_iovs.data();
+    }
+
+    for (size_t i = 0; i < send_info.block_count; ++i) {
+      const size_t block_idx = send_info.block_offset + i;
+      iovec *msg_iovs = &iovs[i * iovs_per_msg];
+      int iovlen = 0;
+      if (send_info.headers) {
+        msg_iovs[iovlen].iov_base = (void *) &send_info.headers[block_idx * send_info.header_size];
+        msg_iovs[iovlen].iov_len = send_info.header_size;
+        iovlen++;
+      }
+      auto payload_desc = send_info.buffer_for_payload_offset(static_cast<ptrdiff_t>(block_idx * send_info.payload_size));
+      msg_iovs[iovlen].iov_base = (void *) payload_desc.buffer;
+      msg_iovs[iovlen].iov_len = send_info.payload_size;
+      iovlen++;
+
+      msgs[i] = {};
+      msgs[i].msg_name = msg_name;
+      msgs[i].msg_namelen = msg_namelen;
+      msgs[i].msg_iov = msg_iovs;
+      msgs[i].msg_iovlen = iovlen;
+      msgs[i].msg_control = cmbuf.buf;
+      msgs[i].msg_controllen = cmbuflen;
+    }
+
+    size_t sent = 0;
+    while (sent < send_info.block_count) {
+      const auto rc = sendmsg_x_call(sockfd, &msgs[sent], static_cast<u_int>(send_info.block_count - sent), 0);
+      if (rc > 0) {
+        sent += static_cast<size_t>(rc);
+        continue;
+      }
+      if (rc < 0 && (errno == EAGAIN || errno == ENOBUFS)) {
+        struct pollfd pfd {};
+        pfd.fd = sockfd;
+        pfd.events = POLLOUT;
+        if (poll(&pfd, 1, -1) != 1) {
+          BOOST_LOG(warning) << "poll() failed during sendmsg_x: "sv << errno;
+          return sent > 0;
+        }
+        continue;
+      }
+      if (sent == 0) {
+        BOOST_LOG(verbose) << "sendmsg_x() failed: "sv << errno;
+        return false;
+      }
+      BOOST_LOG(warning) << "sendmsg_x() partial failure after "sv << sent << " packets: "sv << errno;
+      return true;
+    }
+
+    return true;
   }
 
   bool send(send_info_t &send_info) {
