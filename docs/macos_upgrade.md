@@ -1,7 +1,7 @@
-# macOS upgrade
+# macOS optimized host
 
 This fork of Sunshine makes a Mac a better streaming host: 1440p at 120 fps on Apple silicon, lower and steadier
-latency, correct colors, and a shared clipboard with Moonlight on Windows. Everything else is upstream Sunshine.
+latency and correct colors. Everything else is upstream Sunshine.
 
 ## What changed
 
@@ -13,7 +13,6 @@ latency, correct colors, and a shared clipboard with Moonlight on Windows. Every
 | Latency-critical activity while streaming | A host with no visible window (a LaunchAgent, a headless Mac) is no longer put under App Nap or timer coalescing during a stream. |
 | VideoToolbox property log, `MaxFrameDelayCount = 0` | A debug log shows exactly how each encoder session was configured. |
 | Privacy indicator kept out of the capture | Cherry-picked from upstream: the purple screen-recording dot does not appear in the stream. |
-| [Clipboard sharing](clipboard.md) | Copy and paste between the Mac and the Moonlight PC: text, images, HTML and RTF, both ways, secured by the existing Moonlight pairing. |
 | `scripts/build-install.sh` | Builds, signs with an identity you name, and installs `Sunshine.app`. |
 
 ### Measured
@@ -31,6 +30,8 @@ HEVC 8-bit at 100 Mbps, 120 fps requested, frame-rate test page in a browser:
 
 Requirements: macOS 15 or newer on Apple silicon, the build dependencies from [Building](building.md#macos)
 (Homebrew: `boost cmake miniupnpc ninja node openssl@3 opus pkg-config qtbase qtsvg`).
+If the link step fails with an undefined `_ASN1_STRING_get_length`, build against OpenSSL 4:
+`brew install openssl@4` and run the script with `OPENSSL_FORMULA=openssl@4`.
 
 1. Pick a code-signing identity and keep using it. macOS ties Screen Recording, Accessibility and the other
    permissions to the signature, so a build signed with the same identity keeps them, and a different one has to be
@@ -56,8 +57,6 @@ Requirements: macOS 15 or newer on Apple silicon, the build dependencies from [B
 
    `vt_low_latency_rc` already defaults to `disabled`.
 5. Pair Moonlight as usual and set it to your display's resolution and refresh rate.
-6. For the shared clipboard, run `SunshineClipboard.exe` once on the Windows PC (see [Clipboard sharing](clipboard.md)).
-   It installs itself and uses Moonlight's pairing; there is nothing to configure.
 
 ### Headless Macs and virtual displays: avoid HiDPI
 
@@ -67,12 +66,19 @@ delivers at most 60 frames per second, whatever the display's refresh rate, so t
 Check the mode in **System Settings > Displays**: the resolution list should show the plain 2560x1440 entry, not one
 marked as scaled or HiDPI.
 
-## Building the clipboard companion
+### Running it as a LaunchAgent
 
-The Windows companion is in `tools/clipboard-companion`. It builds on macOS, Linux or Windows with the .NET 8 SDK or
-newer:
+Give the LaunchAgent `ProcessType = Interactive`. Without it, launchd applies background resource limits (CPU and
+timer throttling) to the job, which adds latency to capture and input. Also disable App Nap if the Mac has no monitor:
+`defaults write NSGlobalDomain NSAppSleepDisabled -bool YES`.
 
-```sh
-tools/clipboard-companion/build.sh                    # out/SunshineClipboard.exe, needs the .NET 8 Desktop Runtime
-tools/clipboard-companion/build.sh --self-contained   # no runtime needed, much larger
+```xml
+<key>ProgramArguments</key>
+<array>
+  <string>/Applications/Sunshine.app/Contents/MacOS/Sunshine</string>
+  <string>/Users/you/.config/sunshine/sunshine.conf</string>
+</array>
+<key>RunAtLoad</key><true/>
+<key>KeepAlive</key><true/>
+<key>ProcessType</key><string>Interactive</string>
 ```

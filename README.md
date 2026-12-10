@@ -46,22 +46,22 @@
   <a href="https://sonarcloud.io/project/overview?id=SunshineStream_Sunshine"><img src="https://img.shields.io/sonar/quality_gate/SunshineStream_Sunshine.svg?server=https%3A%2F%2Fsonarcloud.io&style=for-the-badge&logo=sonarqubecloud&label=sonarcloud" alt="SonarCloud"></a>
 </div>
 
-## macOS upgrade (this fork)
+## Sunshine-optimized (this fork)
 
-This fork adds macOS host improvements on top of upstream Sunshine:
+Upstream Sunshine with a small set of reviewed changes that make an Apple silicon Mac a much faster
+streaming host. Everything else is upstream Sunshine; the network-facing server code is unchanged.
 
-* **2560x1440 at 120 fps on Apple silicon.** VideoToolbox can now work on two frames at once
-  (`vt_frames_in_flight = 2`) and uses standard rate control by default. Measured on an M2 Pro:
-  120.1 fps with 11.8 ms average host processing latency, against 79.7 fps and 16.8 ms before.
-* **Correct colors.** Capture uses the color range and matrix the client asked for (Moonlight 6.2 asks for full
-  range; before, it got limited range and washed-out blacks).
-* **Steady latency on headless hosts.** A latency-critical activity keeps App Nap and timer coalescing away while
+* **2560x1440 at 120 fps.** VideoToolbox can encode two frames at once (`vt_frames_in_flight = 2`) and uses
+  standard (still realtime) rate control by default. Upstream tops out around 80-90 fps at 1440p.
+* **Correct colors.** Capture uses the color range and matrix the client asks for (full range with Moonlight 6.2).
+* **Steady latency on headless Macs.** A latency-critical activity keeps App Nap and timer coalescing away while
   streaming.
-* **Shared clipboard.** Copy and paste text, images, HTML and RTF between the Mac and Moonlight on Windows. It uses
-  the existing Moonlight pairing: install the small companion on the PC, and there is nothing to configure.
+* **No privacy dot in the stream** and a log of every VideoToolbox property for debugging.
+* **`scripts/build-install.sh`** builds, signs with an identity you choose and installs `Sunshine.app`.
 
-See [macOS upgrade](docs/macos_upgrade.md) for the details, measurements and a step-by-step install, and
-[Clipboard sharing](docs/clipboard.md) for the clipboard companion and its protocol.
+The macOS performance patches come from [yukij3/Sunshine-macOS-120fps](https://github.com/yukij3/Sunshine-macOS-120fps)
+(thanks!). This fork keeps only the encoder, capture and scheduling changes and leaves out its clipboard sharing, so
+no new network protocol is added. See [macOS optimized host](docs/macos_upgrade.md) for the install steps.
 
 ## ℹ️ About
 
