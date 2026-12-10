@@ -12,6 +12,7 @@ Usage: $0 -s IDENTITY [options]
                           Env: SIGN_IDENTITY. Required.
   -d, --install-dir DIR   Where Sunshine.app goes. Env: INSTALL_DIR. Default: /Applications
   -b, --build-dir DIR     CMake build directory. Env: BUILD_DIR. Default: <repo>/cmake-build-release
+  Env APP_NAME sets the installed bundle name (default: Sunshine Optimized).
   -l, --launchd-label L   Restart this per-user LaunchAgent (gui/<uid>/L) after installing.
                           Env: LAUNCHD_LABEL. Default: none, nothing is restarted.
       --skip-build        Install what is already built.
@@ -27,6 +28,8 @@ INSTALL_DIR="${INSTALL_DIR:-/Applications}"
 REPO_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 BUILD_DIR="${BUILD_DIR:-$REPO_DIR/cmake-build-release}"
 LAUNCHD_LABEL="${LAUNCHD_LABEL:-}"
+# Installed bundle name. The bundle identifier is unchanged, so macOS permissions carry over.
+APP_NAME="${APP_NAME:-Sunshine Optimized}"
 skip_build=0
 
 while [[ $# -gt 0 ]]; do
@@ -93,13 +96,13 @@ sign --entitlements "$entitlements" "$app"
 /usr/bin/codesign --verify --deep --strict "$app"
 
 mkdir -p "$INSTALL_DIR"
-dest="$INSTALL_DIR/Sunshine.app"
+dest="$INSTALL_DIR/$APP_NAME.app"
 # Copy next to the destination first so the swap is a rename on the same volume.
-next="$INSTALL_DIR/.Sunshine.app.new"
+next="$INSTALL_DIR/.$APP_NAME.app.new"
 rm -rf "$next"
 /usr/bin/ditto "$app" "$next"
 if [[ -d "$dest" ]]; then
-  old="$INSTALL_DIR/.Sunshine.app.old"
+  old="$INSTALL_DIR/.$APP_NAME.app.old"
   rm -rf "$old"
   mv "$dest" "$old"
   mv "$next" "$dest"

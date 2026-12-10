@@ -5,9 +5,9 @@
   <key>CFBundleIdentifier</key>
   <string>@PROJECT_FQDN@</string>
   <key>CFBundleName</key>
-  <string>@CMAKE_PROJECT_NAME@</string>
+  <string>Sunshine Optimized</string>
   <key>CFBundleDisplayName</key>
-  <string>@CMAKE_PROJECT_NAME@</string>
+  <string>Sunshine Optimized</string>
   <key>CFBundleExecutable</key>
   <string>@CMAKE_PROJECT_NAME@</string>
   <key>CFBundlePackageType</key>
