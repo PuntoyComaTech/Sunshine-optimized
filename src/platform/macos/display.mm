@@ -94,14 +94,14 @@ namespace platf {
      * @param img Image object to populate.
      * @return `true` when the sample buffer contained a usable pixel buffer.
      */
-    bool process_frame(CMSampleBufferRef sample_buffer, img_t *img) {
+    bool process_frame(CMSampleBufferRef sample_buffer, img_t *img, bool lock_cpu = true) {
       auto pixel_buffer = CMSampleBufferGetImageBuffer(sample_buffer);
       if (!pixel_buffer) {
         return false;
       }
 
       auto new_sample_buffer = std::make_shared<av_sample_buf_t>(sample_buffer);
-      auto new_pixel_buffer = std::make_shared<av_pixel_buf_t>(new_sample_buffer->buf);
+      auto new_pixel_buffer = std::make_shared<av_pixel_buf_t>(new_sample_buffer->buf, lock_cpu);
 
       auto av_img = (av_img_t *) img;
 
@@ -259,6 +259,7 @@ namespace platf {
     AVVideo *av_capture {};  ///< AV capture.
     CGDirectDisplayID display_id {};  ///< Display ID.
     bool full_range {};  ///< Whether the client requested full-range video.
+    bool zero_copy_vt {};  ///< Whether frames go directly to VideoToolbox without CPU access.
     std::unique_ptr<display_device::DisplayPowerGuardInterface> display_power_guard;  ///< Display power guard.
 
     ~av_display_t() override {
@@ -266,10 +267,11 @@ namespace platf {
     }
 
     capture_e capture(const push_captured_image_cb_t &push_captured_image_cb, const pull_free_image_cb_t &pull_free_image_cb, bool *cursor) override {
+      const bool lock_cpu = !zero_copy_vt;
       auto signal = [av_capture capture:^(CMSampleBufferRef sampleBuffer) {
         const auto frame_timestamp = frame_timestamp_from_pts(sampleBuffer);
         auto new_sample_buffer = std::make_shared<av_sample_buf_t>(sampleBuffer);
-        auto new_pixel_buffer = std::make_shared<av_pixel_buf_t>(new_sample_buffer->buf);
+        auto new_pixel_buffer = std::make_shared<av_pixel_buf_t>(new_sample_buffer->buf, lock_cpu);
 
         std::shared_ptr<img_t> img_out;
         if (!pull_free_image_cb(img_out)) {
@@ -412,6 +414,7 @@ namespace platf {
     SCCapture *sc_capture {};  ///< ScreenCaptureKit capture controller.
     CGDirectDisplayID display_id {};  ///< Display ID.
     bool full_range {};  ///< Whether the client requested full-range video.
+    bool zero_copy_vt {};  ///< Whether frames go directly to VideoToolbox without CPU access.
     std::unique_ptr<display_device::DisplayPowerGuardInterface> display_power_guard;  ///< Display power guard.
 
     ~sc_display_t() override {
@@ -423,7 +426,16 @@ namespace platf {
       sc_frame_source_t source {sc_capture};
       auto &policy = sckit::backend_policy();
 
-      const auto status = sckit::run_capture_loop(source, policy, push_captured_image_cb, pull_free_image_cb, process_frame, SCKIT_FRAME_POLL_INTERVAL);
+      const auto status = sckit::run_capture_loop(
+        source,
+        policy,
+        push_captured_image_cb,
+        pull_free_image_cb,
+        [lock_cpu = !zero_copy_vt](CMSampleBufferRef sample_buffer, img_t *img) {
+          return process_frame(sample_buffer, img, lock_cpu);
+        },
+        SCKIT_FRAME_POLL_INTERVAL
+      );
       if (status == capture_e::reinit) {
         if (policy.stream_start_failed()) {
           BOOST_LOG(warning) << "SCCapture stream could not be started; reinitializing capture on AVFoundation"sv;
@@ -562,6 +574,7 @@ namespace platf {
             const auto colorspace {video::colorspace_from_client_config(config, false)};
             [display->sc_capture setFrameWidth:config.width frameHeight:config.height];
             display->full_range = colorspace.full_range;
+            display->zero_copy_vt = true;
             display->sc_capture.pixelFormat = videotoolbox_pixel_format(config);
             display->sc_capture.colorMatrix = display_helpers::capture_color_matrix(colorspace.colorspace);
             display->sc_capture.colorSpaceName = display_helpers::capture_color_space(colorspace.colorspace);
@@ -594,6 +607,7 @@ namespace platf {
     if (hwdevice_type == platf::mem_type_e::videotoolbox) {
       [display->av_capture setFrameWidth:config.width frameHeight:config.height];
       display->full_range = video::colorspace_from_client_config(config, false).full_range;
+      display->zero_copy_vt = true;
       display->av_capture.pixelFormat = videotoolbox_pixel_format(config);
     }
 

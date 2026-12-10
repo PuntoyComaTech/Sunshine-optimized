@@ -39,32 +39,35 @@ namespace platf {
    */
   struct av_pixel_buf_t {
     CVPixelBufferRef buf;  ///< Pixel buffer extracted from the sample buffer.
+    bool locked;  ///< Whether the base address was locked for CPU access.
 
     // Constructor
     /**
-     * @brief Lock the sample buffer's pixel buffer for read-only access.
+     * @brief Wrap a sample buffer's pixel buffer, optionally locking it for CPU read-only access.
      *
      * @param sb Sample buffer that owns the image data.
+     * @param lock_cpu Whether to lock the base address for CPU access; false for zero-copy GPU paths.
      */
-    explicit av_pixel_buf_t(CMSampleBufferRef sb):
-        buf(
-          CMSampleBufferGetImageBuffer(sb)
-        ) {
-      CVPixelBufferLockBaseAddress(buf, kCVPixelBufferLock_ReadOnly);
+    explicit av_pixel_buf_t(CMSampleBufferRef sb, bool lock_cpu = true):
+        buf(CMSampleBufferGetImageBuffer(sb)),
+        locked(lock_cpu && buf != nullptr) {
+      if (locked) {
+        CVPixelBufferLockBaseAddress(buf, kCVPixelBufferLock_ReadOnly);
+      }
     }
 
     /**
-     * @brief Return the base address of the locked Core Video pixel buffer.
+     * @brief Return the base address of the locked Core Video pixel buffer, or nullptr if unlocked.
      *
      * @return Pointer to the first byte of image data in the pixel buffer.
      */
     [[nodiscard]] uint8_t *data() const {
-      return static_cast<uint8_t *>(CVPixelBufferGetBaseAddress(buf));
+      return locked ? static_cast<uint8_t *>(CVPixelBufferGetBaseAddress(buf)) : nullptr;
     }
 
     // Destructor
     ~av_pixel_buf_t() {
-      if (buf != nullptr) {
+      if (locked && buf != nullptr) {
         CVPixelBufferUnlockBaseAddress(buf, kCVPixelBufferLock_ReadOnly);
       }
     }
