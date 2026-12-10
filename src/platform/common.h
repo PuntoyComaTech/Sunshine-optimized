@@ -8,7 +8,6 @@
 #include <bitset>
 #include <filesystem>
 #include <functional>
-#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -77,10 +76,6 @@ namespace video {
 namespace nvenc {
   class nvenc_encoder;
 }
-
-namespace clipboard {
-  class board_t;
-}  // namespace clipboard
 
 namespace platf {
   // Limited by bits in activeGamepadMask
@@ -1073,13 +1068,6 @@ namespace platf {
   // Allow OS-specific actions to be taken to prepare for streaming
   void streaming_will_start();
   void streaming_will_stop();
-
-  /**
-   * @brief Create the platform clipboard used for clipboard sharing with paired clients.
-   *
-   * @return Clipboard implementation, or nullptr when this platform has none.
-   */
-  std::unique_ptr<clipboard::board_t> make_clipboard();
 
   void restart();
 

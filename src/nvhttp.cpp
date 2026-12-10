@@ -11,7 +11,6 @@
 #include <chrono>
 #include <filesystem>
 #include <format>
-#include <map>
 #include <mutex>
 #include <string>
 #include <utility>
@@ -25,7 +24,6 @@
 #include <Simple-Web-Server/server_http.hpp>
 
 // local includes
-#include "clipboard.h"
 #include "config.h"
 #include "display_device.h"
 #include "file_handler.h"
@@ -62,80 +60,6 @@ namespace nvhttp {
   std::mutex &client_auth_mutex() {
     static std::mutex mutex;
     return mutex;
-  }
-
-  /**
-   * @brief Peer certificates of verified HTTPS connections, keyed by remote endpoint.
-   *
-   * Lets a request handler find the certificate of the connection it arrived on, rather than the
-   * one most recently verified on any connection.
-   */
-  struct verified_peers_t {
-    std::mutex mutex;  ///< Guards the map.
-    std::map<std::string, std::pair<std::string, std::uint64_t>> certs;  ///< Endpoint to certificate PEM and insertion sequence.
-    std::uint64_t sequence = 0;  ///< Next insertion sequence.
-  };
-
-  /**
-   * @brief Get the verified-peer registry.
-   *
-   * @return Process-wide registry.
-   */
-  verified_peers_t &verified_peers() {
-    static verified_peers_t peers;
-    return peers;
-  }
-
-  /**
-   * @brief Format an endpoint as a registry key.
-   *
-   * @param endpoint Remote endpoint.
-   * @return Address and port.
-   */
-  std::string endpoint_key(const boost::asio::ip::tcp::endpoint &endpoint) {
-    return endpoint.address().to_string() + "|" + std::to_string(endpoint.port());
-  }
-
-  /**
-   * @brief Record the certificate of a connection that passed client verification.
-   *
-   * @param endpoint Remote endpoint of the connection.
-   * @param ssl TLS state of the connection.
-   */
-  void remember_verified_peer(const boost::asio::ip::tcp::endpoint &endpoint, SSL *ssl) {
-    crypto::x509_t x509 {
-#if OPENSSL_VERSION_MAJOR >= 3
-      SSL_get1_peer_certificate(ssl)
-#else
-      SSL_get_peer_certificate(ssl)
-#endif
-    };
-    if (!x509) {
-      return;
-    }
-    auto &peers = verified_peers();
-    std::lock_guard lock {peers.mutex};
-    peers.certs[endpoint_key(endpoint)] = {crypto::pem(x509), peers.sequence++};
-    // An endpoint is reused only after its connection is gone, so old entries are just stale.
-    while (peers.certs.size() > 256) {
-      auto oldest = std::ranges::min_element(peers.certs, {}, [](const auto &entry) {
-        return entry.second.second;
-      });
-      peers.certs.erase(oldest);
-    }
-  }
-
-  /**
-   * @brief Look up the certificate of the connection a request arrived on.
-   *
-   * @param endpoint Remote endpoint of the request.
-   * @return Certificate PEM, or an empty string when unknown.
-   */
-  std::string verified_peer_cert(const boost::asio::ip::tcp::endpoint &endpoint) {
-    auto &peers = verified_peers();
-    std::lock_guard lock {peers.mutex};
-    auto it = peers.certs.find(endpoint_key(endpoint));
-    return it == peers.certs.end() ? std::string {} : it->second.first;
   }
 
   /**
@@ -190,12 +114,6 @@ namespace nvhttp {
         if (verify && !verify(session->connection->socket->native_handle())) {
           this->write(session, on_verify_failed);
         } else {
-          if (verify) {
-            SimpleWeb::error_code endpoint_error;
-            if (auto endpoint = session->connection->socket->lowest_layer().remote_endpoint(endpoint_error); !endpoint_error) {
-              remember_verified_peer(endpoint, session->connection->socket->native_handle());
-            }
-          }
           this->read(session);
         }
       } else if (this->on_error) {
@@ -1731,186 +1649,6 @@ namespace nvhttp {
    */
   std::pair<bool, std::string> get_client_status(const std::string_view cert_pem);
 
-  /**
-   * @brief Verify the client certificate of a new HTTPS connection.
-   *
-   * @param ssl TLS state of the connection after the handshake.
-   * @return 1 when the certificate belongs to a paired, enabled client, otherwise 0.
-   */
-  int verify_client_connection(SSL *ssl) {
-    crypto::x509_t x509 {
-#if OPENSSL_VERSION_MAJOR >= 3
-      SSL_get1_peer_certificate(ssl)
-#else
-      SSL_get_peer_certificate(ssl)
-#endif
-    };
-    if (!x509) {
-      BOOST_LOG(info) << "unknown -- denied"sv;
-      return 0;
-    }
-
-    int verified = 0;
-
-    auto fg = util::fail_guard([&]() {
-      std::array<char, 256> subject_name;
-
-      X509_NAME_oneline(X509_get_subject_name(x509.get()), subject_name.data(), subject_name.size());
-
-      BOOST_LOG(debug) << subject_name.data() << " -- "sv << (verified ? "verified"sv : "denied"sv);
-    });
-
-    std::lock_guard lock {client_auth_mutex()};
-    auto err_str = verify_client_certificate(x509.get());
-    if (err_str) {
-      BOOST_LOG(warning) << "SSL Verification error :: "sv << err_str;
-
-      return verified;
-    }
-
-    // Check if this client is enabled
-    auto pem = crypto::pem(x509);
-    auto [enabled, client_name] = get_client_status(pem);
-    if (!enabled) {
-      BOOST_LOG(info) << "Client is disabled -- denied"sv;
-      return verified;
-    }
-
-    last_verified_client_cert = pem;
-    last_verified_client_name = client_name;
-    verified = 1;
-
-    return verified;
-  }
-
-  /**
-   * @brief Answer a request whose connection failed client verification.
-   *
-   * @param resp HTTP response object to populate.
-   * @param req HTTP request data from the client.
-   */
-  void respond_client_not_authorized(resp_https_t resp, req_https_t req) {
-    pt::ptree tree;
-    auto g = util::fail_guard([&tree, &resp]() {
-      std::ostringstream data;
-
-      pt::write_xml(data, tree);
-      resp->write(data.str());
-      resp->close_connection_after_response = true;
-    });
-
-    tree.put("root.<xmlattr>.status_code"s, 401);
-    tree.put("root.<xmlattr>.query"s, req->path);
-    tree.put("root.<xmlattr>.status_message"s, "The client is not authorized. Certificate verification failed."s);
-  }
-
-  std::shared_ptr<clipboard::service_t> clipboard_service;  ///< Clipboard sharing service while the server runs.
-
-  /**
-   * @brief Check a one-shot clipboard request and answer it with an error when it is not allowed.
-   *
-   * Uses the same status codes as Apollo's `/actions/clipboard`: 401 when the client may not use the
-   * clipboard and 403 when it has no active stream.
-   *
-   * @param response HTTP response object to populate on refusal.
-   * @param request HTTP request data from the client.
-   * @return The service when the request may proceed, otherwise nullptr.
-   */
-  std::shared_ptr<clipboard::service_t> clipboard_request_service(resp_https_t &response, req_https_t &request) {
-    auto service = clipboard_service;
-    auto access = service ? service->check_access(verified_peer_cert(request->remote_endpoint())) : clipboard::access_e::disabled;
-    switch (access) {
-      case clipboard::access_e::allowed:
-        return service;
-      case clipboard::access_e::not_streaming:
-        response->write(SimpleWeb::StatusCode::client_error_forbidden);
-        break;
-      case clipboard::access_e::disabled:
-      case clipboard::access_e::unauthorized:
-        response->write(SimpleWeb::StatusCode::client_error_unauthorized);
-        break;
-    }
-    response->close_connection_after_response = true;
-    return nullptr;
-  }
-
-  /**
-   * @brief Return the host clipboard as text (Apollo-compatible `GET /actions/clipboard?type=text`).
-   *
-   * @param response HTTP response object to populate.
-   * @param request HTTP request data from the client.
-   */
-  void get_clipboard(resp_https_t response, req_https_t request) {
-    print_req<SunshineHTTPS>(request);
-    auto service = clipboard_request_service(response, request);
-    if (!service) {
-      return;
-    }
-    auto args = request->parse_query_string();
-    if (get_arg(args, "type", "text") != "text"sv) {
-      response->write(SimpleWeb::StatusCode::client_error_bad_request);
-      response->close_connection_after_response = true;
-      return;
-    }
-    auto text = service->read_text();
-    if (!text) {
-      response->write(SimpleWeb::StatusCode::server_error_internal_server_error);
-      response->close_connection_after_response = true;
-      return;
-    }
-    SimpleWeb::CaseInsensitiveMultimap headers;
-    headers.emplace("Content-Type", "text/plain; charset=utf-8");
-    response->write(SimpleWeb::StatusCode::success_ok, *text, headers);
-  }
-
-  /**
-   * @brief Put text on the host clipboard (Apollo-compatible `POST /actions/clipboard?type=text`).
-   *
-   * @param response HTTP response object to populate.
-   * @param request HTTP request data from the client.
-   */
-  void set_clipboard(resp_https_t response, req_https_t request) {
-    print_req<SunshineHTTPS>(request);
-    auto service = clipboard_request_service(response, request);
-    if (!service) {
-      return;
-    }
-    auto args = request->parse_query_string();
-    if (get_arg(args, "type", "text") != "text"sv) {
-      response->write(SimpleWeb::StatusCode::client_error_bad_request);
-      response->close_connection_after_response = true;
-      return;
-    }
-    auto content = request->content.string();
-    if (content.size() > clipboard::MAX_CLIP_BYTES) {
-      response->write(SimpleWeb::StatusCode::client_error_payload_too_large);
-      response->close_connection_after_response = true;
-      return;
-    }
-    if (!service->write_text(std::move(content))) {
-      response->write(SimpleWeb::StatusCode::server_error_internal_server_error);
-      response->close_connection_after_response = true;
-      return;
-    }
-    response->write();
-  }
-
-  /**
-   * @brief Register the clipboard endpoints on an HTTPS server.
-   *
-   * @param server Server to configure.
-   * @param service Clipboard service the endpoints use.
-   */
-  void add_clipboard_endpoints(SimpleWeb::ServerBase<SunshineHTTPS> &server, const std::shared_ptr<clipboard::service_t> &service) {
-    clipboard_service = service;
-    server.on_upgrade = [service](std::unique_ptr<SunshineHTTPS> &socket, req_https_t request) {
-      auto it = request->header.find("Upgrade");
-      service->accept_upgrade(socket, request->path, it == request->header.end() ? std::string {} : it->second);
-    };
-    server.resource["^/actions/clipboard$"]["GET"] = get_clipboard;
-    server.resource["^/actions/clipboard$"]["POST"] = set_clipboard;
-  }
-
   void start() {
     platf::set_thread_name("nvhttp");
     auto shutdown_event = mail::man->event<bool>(mail::shutdown);
@@ -1937,8 +1675,66 @@ namespace nvhttp {
     http_server_t http_server;
 
     // Verify certificates after establishing connection
-    https_server.verify = verify_client_connection;
-    https_server.on_verify_failed = respond_client_not_authorized;
+    https_server.verify = [](SSL *ssl) {
+      crypto::x509_t x509 {
+#if OPENSSL_VERSION_MAJOR >= 3
+        SSL_get1_peer_certificate(ssl)
+#else
+        SSL_get_peer_certificate(ssl)
+#endif
+      };
+      if (!x509) {
+        BOOST_LOG(info) << "unknown -- denied"sv;
+        return 0;
+      }
+
+      int verified = 0;
+
+      auto fg = util::fail_guard([&]() {
+        std::array<char, 256> subject_name;
+
+        X509_NAME_oneline(X509_get_subject_name(x509.get()), subject_name.data(), subject_name.size());
+
+        BOOST_LOG(debug) << subject_name.data() << " -- "sv << (verified ? "verified"sv : "denied"sv);
+      });
+
+      std::lock_guard lock {client_auth_mutex()};
+      auto err_str = verify_client_certificate(x509.get());
+      if (err_str) {
+        BOOST_LOG(warning) << "SSL Verification error :: "sv << err_str;
+
+        return verified;
+      }
+
+      // Check if this client is enabled
+      auto pem = crypto::pem(x509);
+      auto [enabled, client_name] = get_client_status(pem);
+      if (!enabled) {
+        BOOST_LOG(info) << "Client is disabled -- denied"sv;
+        return verified;
+      }
+
+      last_verified_client_cert = pem;
+      last_verified_client_name = client_name;
+      verified = 1;
+
+      return verified;
+    };
+
+    https_server.on_verify_failed = [](resp_https_t resp, req_https_t req) {
+      pt::ptree tree;
+      auto g = util::fail_guard([&tree, &resp]() {
+        std::ostringstream data;
+
+        pt::write_xml(data, tree);
+        resp->write(data.str());
+        resp->close_connection_after_response = true;
+      });
+
+      tree.put("root.<xmlattr>.status_code"s, 401);
+      tree.put("root.<xmlattr>.query"s, req->path);
+      tree.put("root.<xmlattr>.status_message"s, "The client is not authorized. Certificate verification failed."s);
+    };
 
     https_server.default_resource["GET"] = not_found<SunshineHTTPS>;
     https_server.resource["^/serverinfo$"]["GET"] = serverinfo<SunshineHTTPS>;
@@ -1954,23 +1750,6 @@ namespace nvhttp {
       resume(host_audio, resp, req);
     };
     https_server.resource["^/cancel$"]["GET"] = cancel;
-
-    clipboard::policy_t clipboard_policy;
-    clipboard_policy.enabled = []() {
-      return config::input.clipboard_sync;
-    };
-    clipboard_policy.authorize = [](const std::string &cert_pem) {
-      return authorized_client_name(cert_pem);
-    };
-    clipboard_policy.streaming = [](const std::string &cert_pem) {
-      return rtsp_stream::has_active_session_for_cert(cert_pem);
-    };
-    auto clipboard_sync = std::make_shared<clipboard::service_t>(platf::make_clipboard(), std::move(clipboard_policy));
-    if (config::input.clipboard_sync && !clipboard_sync->supported()) {
-      BOOST_LOG(info) << "Clipboard sharing is not supported on this platform"sv;
-    }
-    clipboard_sync->start();
-    add_clipboard_endpoints(https_server, clipboard_sync);
 
     https_server.config.reuse_address = true;
     https_server.config.address = net::get_bind_address(address_family);
@@ -2013,10 +1792,6 @@ namespace nvhttp {
 
     ssl.join();
     tcp.join();
-
-    // Before https_server and its io_context go away: no more posts to its connections.
-    clipboard_sync->stop();
-    clipboard_service.reset();
   }
 
   void erase_all_clients() {
@@ -2054,23 +1829,6 @@ namespace nvhttp {
       }
     }
     return false;
-  }
-
-  std::optional<std::string> authorized_client_name(const std::string &cert_pem) {
-    auto certificate = crypto::x509(cert_pem);
-    if (!certificate) {
-      return std::nullopt;
-    }
-    std::lock_guard lock {client_auth_mutex()};
-    if (verify_client_certificate(certificate.get()) != nullptr) {
-      return std::nullopt;
-    }
-    for (const auto &named_cert : client_root.named_devices) {
-      if (auto stored = crypto::x509(named_cert.cert); stored && X509_cmp(stored.get(), certificate.get()) == 0) {
-        return named_cert.name;
-      }
-    }
-    return std::nullopt;
   }
 
   /**
@@ -2154,33 +1912,6 @@ namespace nvhttp {
       rebuild_client_cert_chain();
       save_state();
       return true;
-    }
-
-    std::unique_ptr<SimpleWeb::ServerBase<SunshineHTTPS>> make_clipboard_https_server(
-      const std::string &certificate_file,
-      const std::string &private_key_file,
-      std::shared_ptr<SimpleWeb::ScopeRunner> &handler_scope,
-      const std::shared_ptr<clipboard::service_t> &service
-    ) {
-      /**
-       * @brief Expose the production HTTPS handler scope to clipboard tests.
-       */
-      class test_https_server_t: public SunshineHTTPSServer {
-      public:
-        using SunshineHTTPSServer::handler_runner;
-        using SunshineHTTPSServer::SunshineHTTPSServer;
-      };
-
-      auto server = std::make_unique<test_https_server_t>(certificate_file, private_key_file);
-      server->verify = verify_client_connection;
-      server->on_verify_failed = respond_client_not_authorized;
-      add_clipboard_endpoints(*server, service);
-      handler_scope = server->handler_runner;
-      return server;
-    }
-
-    void reset_clipboard_service() {
-      clipboard_service.reset();
     }
 
     bool authorize_client_certificate(const std::string_view cert) {

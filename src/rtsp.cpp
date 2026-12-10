@@ -11,7 +11,6 @@ extern "C" {
 }
 
 // standard includes
-#include <algorithm>
 #include <array>
 #include <cctype>
 #include <format>
@@ -655,26 +654,6 @@ namespace rtsp_stream {
     }
 
     /**
-     * @brief Check for a starting or running session owned by a certificate.
-     *
-     * @param cert PEM certificate of the paired client.
-     * @return True when such a session exists.
-     */
-    bool has_active_session_for_cert(std::string_view cert) {
-      if (cert.empty()) {
-        return false;
-      }
-      auto lg = _session_slots.lock();
-      return std::ranges::any_of(*_session_slots, [cert](const auto &slot) {
-        if (stream::session::client_cert(*slot) != cert) {
-          return false;
-        }
-        auto state = stream::session::state(*slot);
-        return state == stream::session::state_e::STARTING || state == stream::session::state_e::RUNNING;
-      });
-    }
-
-    /**
      * @brief Removes the provided session from the set of sessions.
      * @param session The session to remove.
      */
@@ -755,10 +734,6 @@ namespace rtsp_stream {
   /**
    * @brief Terminate active sessions associated with a client certificate.
    */
-  bool has_active_session_for_cert(std::string_view cert) {
-    return server.has_active_session_for_cert(cert);
-  }
-
   void terminate_sessions_by_cert(std::string_view cert) {
     server.clear_by_cert(cert);
     input::terminate_gamepads(cert);
