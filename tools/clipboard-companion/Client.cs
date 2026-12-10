@@ -61,8 +61,7 @@ sealed class Client
     sealed class RefusedException : Exception
     {
         public readonly int RetryMs;
-        public readonly int Code;
-        public RefusedException(string message, int retryMs, int code) : base(message) { RetryMs = retryMs; Code = code; }
+        public RefusedException(string message, int retryMs) : base(message) => RetryMs = retryMs;
     }
 
     async Task Loop()
@@ -147,12 +146,47 @@ sealed class Client
         s.SetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveTime, 20);
         s.SetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveInterval, 5);
         s.SetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveRetryCount, 3);
+        using var ssl = new SslStream(tcp.GetStream(), false);
         using var sessionCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         _dropNow = () => { try { sessionCts.Cancel(); } catch { } };
         using var reg = sessionCts.Token.Register(() => { try { tcp.Close(); } catch { } });
         var label = $"\"{paired.Name}\" at {host}:{port}";
-        var (ssl, reader) = await Open(tcp, host, port, paired, _clientCert, label, sessionCts.Token);
-        using var _ssl = ssl;
+        var reader = new FrameReader(ssl);
+        using (var c = CancellationTokenSource.CreateLinkedTokenSource(sessionCts.Token))
+        {
+            c.CancelAfter(10_000);
+            await ssl.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
+            {
+                TargetHost = "Sunshine",
+                ClientCertificates = new X509CertificateCollection { _clientCert },
+                LocalCertificateSelectionCallback = (_, _, _, _, _) => _clientCert,
+                CertificateRevocationCheckMode = X509RevocationMode.NoCheck,
+                // Exactly the certificate Moonlight pinned while pairing, like Moonlight itself checks it.
+                RemoteCertificateValidationCallback = (_, cert, _, _) =>
+                    cert != null && CryptographicOperations.FixedTimeEquals(cert.GetRawCertData(), paired.ServerCert),
+            }, c.Token);
+            var request = $"GET /actions/clipboard HTTP/1.1\r\nHost: {(host.Contains(':') ? "[" + host + "]" : host)}:{port}\r\n" +
+                          $"Connection: Upgrade\r\nUpgrade: {UpgradeProtocol}\r\nUser-Agent: SunshineClipboard/{Program.Version}\r\n\r\n";
+            await ssl.WriteAsync(Encoding.ASCII.GetBytes(request), c.Token);
+            var head = await reader.ReadHead(c.Token);
+            var status = head.Split(' ', 3);
+            int code = status.Length >= 2 && int.TryParse(status[1], out var n) ? n : 0;
+            if (code != 101)
+            {
+                var body = await reader.ReadSome(c.Token);
+                var why = body.Length > 0 && body.Length < 200 ? body.Trim() : "";
+                throw code switch
+                {
+                    409 => new RefusedException($"{label}: waiting for the stream to start", 2000),
+                    403 => new RefusedException($"{label}: clipboard sharing is turned off on the host", 30_000),
+                    401 => new RefusedException($"{label}: the host does not accept this client as paired", 30_000),
+                    // Sunshine answers a client it does not trust with 200 and an XML error.
+                    200 when body.Contains("401") => new RefusedException($"{label}: the host does not accept this client as paired", 30_000),
+                    404 or 400 or 200 => new RefusedException($"{label}: the host has no clipboard support (needs a Sunshine build with clipboard sharing)", 60_000),
+                    _ => new RefusedException($"{label}: refused with HTTP {code} {why}", 10_000),
+                };
+            }
+        }
         _lastGood = (host, port, paired);
         Label = label;
         Log.Info($"connected to {label} ({ssl.SslProtocol}, {ssl.NegotiatedCipherSuite})");
@@ -229,91 +263,6 @@ sealed class Client
         }
     }
 
-    /// <summary>
-    /// TLS with Moonlight's client certificate and the pinned host certificate, then the upgrade request.
-    /// Returns the open channel or throws <see cref="RefusedException"/> with the host's answer.
-    /// </summary>
-    static async Task<(SslStream, FrameReader)> Open(TcpClient tcp, string host, int port, PairedHost paired, X509Certificate2 clientCert, string label, CancellationToken ct)
-    {
-        var ssl = new SslStream(tcp.GetStream(), false);
-        try
-        {
-            var reader = new FrameReader(ssl);
-            using var c = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            c.CancelAfter(10_000);
-            await ssl.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
-            {
-                TargetHost = "Sunshine",
-                ClientCertificates = new X509CertificateCollection { clientCert },
-                LocalCertificateSelectionCallback = (_, _, _, _, _) => clientCert,
-                CertificateRevocationCheckMode = X509RevocationMode.NoCheck,
-                // Exactly the certificate Moonlight pinned while pairing, like Moonlight itself checks it.
-                RemoteCertificateValidationCallback = (_, cert, _, _) =>
-                    cert != null && CryptographicOperations.FixedTimeEquals(cert.GetRawCertData(), paired.ServerCert),
-            }, c.Token);
-            var request = $"GET /actions/clipboard HTTP/1.1\r\nHost: {(host.Contains(':') ? "[" + host + "]" : host)}:{port}\r\n" +
-                          $"Connection: Upgrade\r\nUpgrade: {UpgradeProtocol}\r\nUser-Agent: SunshineClipboard/{Program.Version}\r\n\r\n";
-            await ssl.WriteAsync(Encoding.ASCII.GetBytes(request), c.Token);
-            var head = await reader.ReadHead(c.Token);
-            var status = head.Split(' ', 3);
-            int code = status.Length >= 2 && int.TryParse(status[1], out var n) ? n : 0;
-            if (code != 101)
-            {
-                var body = await reader.ReadSome(c.Token);
-                var why = body.Length > 0 && body.Length < 200 ? body.Trim() : "";
-                throw code switch
-                {
-                    409 => new RefusedException($"{label}: waiting for the stream to start", 2000, code),
-                    403 => new RefusedException($"{label}: clipboard sharing is turned off on the host", 30_000, code),
-                    401 => new RefusedException($"{label}: the host does not accept this client as paired", 30_000, code),
-                    // Sunshine answers a client it does not trust with 200 and an XML error.
-                    200 when body.Contains("401") => new RefusedException($"{label}: the host does not accept this client as paired", 30_000, 401),
-                    404 or 400 or 200 => new RefusedException($"{label}: the host has no clipboard support (needs a Sunshine build with clipboard sharing)", 60_000, code),
-                    _ => new RefusedException($"{label}: refused with HTTP {code} {why}", 10_000, code),
-                };
-            }
-            return (ssl, reader);
-        }
-        catch
-        {
-            ssl.Dispose();
-            throw;
-        }
-    }
-
-    /// <summary>
-    /// Diagnostic: open the channel to one address, exchange a PING, close. Touches no clipboard.
-    /// </summary>
-    public static async Task<Dictionary<string, object>> Probe(PairedHost paired, string host, int port, X509Certificate2 clientCert)
-    {
-        var r = new Dictionary<string, object> { ["host"] = paired.Name, ["address"] = $"{host}:{port}" };
-        var sw = Stopwatch.StartNew();
-        using var tcp = new TcpClient(host.Contains(':') ? AddressFamily.InterNetworkV6 : AddressFamily.InterNetwork) { NoDelay = true };
-        using var cts = new CancellationTokenSource(15_000);
-        try
-        {
-            await tcp.ConnectAsync(host, port, cts.Token);
-            r["tcp_ms"] = Math.Round(sw.Elapsed.TotalMilliseconds, 1);
-            var (ssl, reader) = await Open(tcp, host, port, paired, clientCert, paired.Name, cts.Token);
-            using var _ssl = ssl;
-            r["tls"] = $"{ssl.SslProtocol} {ssl.NegotiatedCipherSuite}";
-            r["result"] = "channel open (101)";
-            r["open_ms"] = Math.Round(sw.Elapsed.TotalMilliseconds, 1);
-            var ping = Ping();
-            var t0 = Stopwatch.GetTimestamp();
-            await ssl.WriteAsync(Frame(FrameType.Ping, ping), cts.Token);
-            while (true)
-            {
-                var (t, body) = await reader.ReadFrame(1 << 20, cts.Token);
-                if (t == (byte)FrameType.Pong && body.AsSpan().SequenceEqual(ping)) break;
-            }
-            r["ping_ms"] = Math.Round(Stopwatch.GetElapsedTime(t0).TotalMilliseconds, 2);
-        }
-        catch (RefusedException e) { r["result"] = $"HTTP {e.Code}: {e.Message}"; }
-        catch (Exception e) { r["result"] = "error: " + (e is AggregateException a ? a.InnerException?.Message : e.Message); }
-        return r;
-    }
-
     public void SendClip(Clip c)
     {
         lock (_sentAt)
@@ -327,16 +276,11 @@ sealed class Client
     void Enqueue(FrameType t, byte[] body)
     {
         if (!_connected) return;
-        _out?.Writer.TryWrite(Frame(t, body));
-    }
-
-    static byte[] Frame(FrameType t, byte[] body)
-    {
         var f = new byte[5 + body.Length];
         BinaryPrimitives.WriteUInt32BigEndian(f, (uint)(body.Length + 1));
         f[4] = (byte)t;
         body.CopyTo(f, 5);
-        return f;
+        _out?.Writer.TryWrite(f);
     }
 
     /// <summary>Reads the HTTP response head, then frames, from one buffered stream.</summary>
