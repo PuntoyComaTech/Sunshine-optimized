@@ -122,6 +122,11 @@ namespace platf {
                          (int) CVPixelBufferGetBytesPerRow(new_pixel_buffer->buf);
       img->pixel_pitch = img->row_pitch / img->width;
       img->frame_timestamp = frame_timestamp_from_pts(sample_buffer);
+      {
+        // How long the frame took to reach Sunshine after the compositor presented it.
+        thread_local logging::latency_histogram_logger capture_latency_histogram(info, "Capture delivery latency");
+        capture_latency_histogram.collect_and_log(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - *img->frame_timestamp).count());
+      }
 
       old_data_retainer = nullptr;
       return true;

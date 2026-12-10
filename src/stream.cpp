@@ -1621,6 +1621,7 @@ namespace stream {
 #endif
 
     logging::min_max_avg_periodic_logger<double> frame_processing_latency_logger(debug, "Frame processing latency", "ms");
+    logging::latency_histogram_logger frame_processing_latency_histogram(info, "Host latency");
 
     logging::time_delta_periodic_logger frame_send_batch_latency_logger(debug, "Network: each send_batch() latency");
     logging::time_delta_periodic_logger frame_fec_latency_logger(debug, "Network: each FEC block latency");
@@ -1682,6 +1683,7 @@ namespace stream {
         uint16_t latency = duration_to_latency(std::chrono::steady_clock::now() - *packet->frame_timestamp);
         frame_header.frame_processing_latency = latency;
         frame_processing_latency_logger.collect_and_log(latency / 10.);
+        frame_processing_latency_histogram.collect_and_log(latency / 10.);
       } else {
         frame_header.frame_processing_latency = 0;
       }

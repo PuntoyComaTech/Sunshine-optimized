@@ -5,7 +5,10 @@
 #pragma once
 
 // standard includes
+#include <array>
+#include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <format>
 #include <string>
@@ -324,6 +327,114 @@ namespace logging {
   private:
     std::chrono::steady_clock::time_point point1 = std::chrono::steady_clock::now();
     min_max_avg_periodic_logger<double> logger;
+  };
+
+  /**
+   * @brief Periodically log latency percentiles from a fixed-bucket histogram.
+   *
+   * Min/max/avg hides how often slow frames happen; this reports p50/p90/p99/p99.9/max and
+   * how many samples crossed 10 ms and 20 ms. Samples go into 0.1 ms buckets (the last bucket
+   * collects everything at or above 100 ms), so collecting is one array increment.
+   * Not thread-safe: feed each instance from a single thread.
+   */
+  class latency_histogram_logger {
+  public:
+    /**
+     * @brief Construct a histogram logger.
+     *
+     * @param severity Severity level associated with the log message.
+     * @param message Message text to log or report.
+     * @param interval_in_seconds Interval in seconds between reports.
+     */
+    latency_histogram_logger(boost::log::sources::severity_logger<int> &severity, std::string_view message, std::chrono::seconds interval_in_seconds = std::chrono::seconds(10)):
+        severity(severity),
+        message(message),
+        interval(interval_in_seconds),
+        enabled(config::sunshine.min_log_level <= severity.default_severity()) {
+    }
+
+    /**
+     * @brief Add one latency sample and log the interval's percentiles when due.
+     *
+     * @param ms Latency sample in milliseconds.
+     */
+    void collect_and_log(double ms) {
+      if (!enabled) {
+        return;
+      }
+
+      const auto now = std::chrono::steady_clock::now();
+      if (count == 0) {
+        interval_start = now;
+      } else if (now - interval_start >= interval) {
+        log_and_reset();
+        interval_start = now;
+      }
+
+      const auto bucket = ms <= 0 ? std::size_t {0} : std::min<std::size_t>(static_cast<std::size_t>(ms * 10.0), bucket_count - 1);
+      buckets[bucket] += 1;
+      count += 1;
+      max_ms = std::max(max_ms, ms);
+      over_10ms += ms > 10.0 ? 1 : 0;
+      over_20ms += ms > 20.0 ? 1 : 0;
+    }
+
+  private:
+    static constexpr std::size_t bucket_count = 1000;  ///< 0.1 ms buckets covering 0-100 ms.
+
+    /**
+     * @brief Upper edge, in ms, of the bucket holding the given percentile.
+     *
+     * @param fraction Percentile as a fraction in (0, 1].
+     * @return Bucket upper edge in milliseconds.
+     */
+    double percentile(double fraction) const {
+      const auto target = static_cast<std::uint64_t>(std::max(1.0, fraction * static_cast<double>(count) + 0.5));
+      std::uint64_t seen = 0;
+      for (std::size_t i = 0; i < bucket_count; ++i) {
+        seen += buckets[i];
+        if (seen >= target) {
+          return std::min(static_cast<double>(i + 1) / 10.0, max_ms);
+        }
+      }
+      return max_ms;
+    }
+
+    void log_and_reset() {
+      const auto pct = [this](std::uint64_t n) {
+        return 100.0 * static_cast<double>(n) / static_cast<double>(count);
+      };
+      BOOST_LOG(severity.get()) << std::format(
+        "{} (frames={}) p50/p90/p99/p99.9/max: {:.1f}/{:.1f}/{:.1f}/{:.1f}/{:.2f} ms; >10 ms: {} ({:.2f}%), >20 ms: {} ({:.2f}%)",
+        message,
+        count,
+        percentile(0.50),
+        percentile(0.90),
+        percentile(0.99),
+        percentile(0.999),
+        max_ms,
+        over_10ms,
+        pct(over_10ms),
+        over_20ms,
+        pct(over_20ms)
+      );
+      buckets.fill(0);
+      count = 0;
+      max_ms = 0;
+      over_10ms = 0;
+      over_20ms = 0;
+    }
+
+    std::reference_wrapper<boost::log::sources::severity_logger<int>> severity;
+    std::string message;
+    std::chrono::seconds interval;
+    bool enabled;
+    std::chrono::steady_clock::time_point interval_start {};
+    std::array<std::uint32_t, bucket_count> buckets {};
+    std::uint64_t count = 0;
+    double max_ms = 0;
+    std::uint64_t over_10ms = 0;
+    std::uint64_t over_20ms = 0;
   };
 
   /**
