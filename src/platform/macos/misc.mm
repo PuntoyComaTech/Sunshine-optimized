@@ -15,9 +15,11 @@
 // standard includes
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <future>
 #include <memory>
 #include <mutex>
+#include <thread>
 #include <vector>
 
 // platform includes
@@ -803,13 +805,28 @@ namespace platf {
     }
 
     size_t sent = 0;
+    // ENOBUFS means the interface queue is full. A UDP socket still polls as writable then, so
+    // poll() would return at once and this realtime-priority thread would spin. Back off briefly
+    // instead, and give up on the rest of the frame if the queue does not drain within ~5 ms.
+    constexpr int max_enobufs_retries = 50;
+    constexpr auto enobufs_backoff = std::chrono::microseconds(100);
+    int enobufs_retries = 0;
     while (sent < send_info.block_count) {
       const auto rc = sendmsg_x_call(sockfd, &msgs[sent], static_cast<u_int>(send_info.block_count - sent), 0);
       if (rc > 0) {
         sent += static_cast<size_t>(rc);
+        enobufs_retries = 0;
         continue;
       }
-      if (rc < 0 && (errno == EAGAIN || errno == ENOBUFS)) {
+      if (rc < 0 && errno == ENOBUFS) {
+        if (++enobufs_retries > max_enobufs_retries) {
+          BOOST_LOG(warning) << "sendmsg_x(): interface queue stayed full, dropping "sv << (send_info.block_count - sent) << " packets"sv;
+          return sent > 0;
+        }
+        std::this_thread::sleep_for(enobufs_backoff);
+        continue;
+      }
+      if (rc < 0 && errno == EAGAIN) {
         struct pollfd pfd {};
         pfd.fd = sockfd;
         pfd.events = POLLOUT;
