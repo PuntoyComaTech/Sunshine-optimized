@@ -80,6 +80,7 @@ namespace {
 
       set_property(kVTCompressionPropertyKey_RealTime, config::video.vt.vt_realtime ? kCFBooleanTrue : kCFBooleanFalse, "RealTime"sv);
       set_property(kVTCompressionPropertyKey_AllowFrameReordering, kCFBooleanFalse, "AllowFrameReordering"sv);
+      set_property(kVTCompressionPropertyKey_MaximizePowerEfficiency, kCFBooleanFalse, "MaximizePowerEfficiency"sv, true);
       if (codec == kCMVideoCodecType_H264) {
         // Low-latency H.264 sessions mark pictures as long-term references by default; some
         // client hardware decoders mishandle that and freeze, so keep to short-term references.
@@ -264,6 +265,11 @@ namespace {
         BOOST_LOG(error) << "VideoToolbox returned frame "sv << (uintptr_t) source_frame_refcon << " out of order, expected "sv << frame.frame_index;
         return;
       }
+
+      // Return the captured IOSurface to ScreenCaptureKit before Annex-B conversion and delivery.
+      // Release pixel_buffer before sample_buffer so any CPU lock releases while the buffer is live.
+      frame.pixel_buffer.reset();
+      frame.sample_buffer.reset();
 
       bool sync = true;
       CFArrayRef attachments = CMSampleBufferGetSampleAttachmentsArray(sample_buffer, false);
@@ -533,6 +539,15 @@ namespace platf::vt {
       }
     }
 
+    CMBlockBufferRef block = CMSampleBufferGetDataBuffer(sample_buffer);
+    if (!block) {
+      BOOST_LOG(error) << "VideoToolbox sample buffer has no data buffer"sv;
+      return false;
+    }
+
+    const size_t block_length = CMBlockBufferGetDataLength(block);
+    out.reserve(start_size + block_length + (idr ? 256 : 32));
+
     if (idr) {
       for (size_t i = 0; i < parameter_set_count; ++i) {
         const uint8_t *ps = nullptr;
@@ -554,12 +569,6 @@ namespace platf::vt {
         out.insert(out.end(), std::begin(start_code), std::end(start_code));
         out.insert(out.end(), ps, ps + ps_size);
       }
-    }
-
-    CMBlockBufferRef block = CMSampleBufferGetDataBuffer(sample_buffer);
-    if (!block) {
-      BOOST_LOG(error) << "VideoToolbox sample buffer has no data buffer"sv;
-      return false;
     }
 
     char *data = nullptr;
